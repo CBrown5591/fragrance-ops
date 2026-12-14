@@ -12,8 +12,8 @@ from config import (
     DEFAULT_PALETTE
 )
 from weather_engine import (
-    get_comprehensive_weather, get_trip_weather, search_city_geocoding,
-    reverse_geocode_coords, evaluate_thermodynamic_band
+    get_comprehensive_weather, get_trip_weather, get_weekly_forecast,
+    search_city_geocoding, reverse_geocode_coords, evaluate_thermodynamic_band
 )
 try:
     from data_layer import (
