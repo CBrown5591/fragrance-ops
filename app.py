@@ -217,11 +217,12 @@ tab_briefing, tab_explorer, tab_directory, tab_planner = st.tabs([
 ])
 
 # ---------------------------------------------------------
-# TAB 1: DAILY BRIEFING & OPS (WITH LOCK, WEAR LOG, & TRANSITION)
+# TAB 1: DAILY BRIEFING & OPS (TODAY VS. 7-DAY WEEKLY SIMULATOR)
 # ---------------------------------------------------------
 with tab_briefing:
     client_tz = resolve_client_timezone()
     local_now = get_local_now(client_tz)
+    today_str = str(local_now.date())
     
     if "reroll_counter" not in st.session_state:
         st.session_state.reroll_counter = 0
@@ -231,251 +232,258 @@ with tab_briefing:
         st.session_state.wear_history = load_wear_history()
     if "favorites" not in st.session_state:
         st.session_state.favorites = load_favorites()
-        
-    # Target Outing Time Simulation
-    c_time1, c_time2 = st.columns([1.5, 2.5])
-    with c_time1:
-        time_mode = st.radio(
-            "Deployment Time",
-            ["Live Now", "Plan for Later"],
-            horizontal=True,
-            key="time_sim_mode"
-        )
 
-    target_h = None
-    if time_mode == "Plan for Later":
-        with c_time2:
-            curr_h = local_now.hour
-            remaining_hours = list(range(curr_h, 24))
-            if not remaining_hours:
-                remaining_hours = [curr_h]
+    brief_view = st.radio(
+        "Operational View",
+        ["📍 Today's Briefing", "📅 7-Day Weekly Simulator"],
+        horizontal=True,
+        key="briefing_mode_toggle",
+        label_visibility="collapsed"
+    )
 
-            def fmt_hour(h):
-                return f"{h % 12 or 12}:00 {'PM' if h >= 12 else 'AM'}"
-
-            selected_h_label = st.selectbox(
-                "Target Outing Time",
-                remaining_hours,
-                format_func=fmt_hour,
-                index=min(2, len(remaining_hours) - 1)
+    if brief_view == "📍 Today's Briefing":
+        # Target Outing Time Simulation
+        c_time1, c_time2 = st.columns([1.5, 2.5])
+        with c_time1:
+            time_mode = st.radio(
+                "Deployment Time",
+                ["Live Now", "Plan for Later"],
+                horizontal=True,
+                key="time_sim_mode"
             )
-            target_h = selected_h_label
 
-    # Telemetry calibrated for target hour
-    wx = get_comprehensive_weather(current_lat, current_lon, target_hour=target_h)
-    active_band = evaluate_thermodynamic_band(wx["temp"], wx["wind_chill"])
+        target_h = None
+        if time_mode == "Plan for Later":
+            with c_time2:
+                curr_h = local_now.hour
+                remaining_hours = list(range(curr_h, 24))
+                if not remaining_hours:
+                    remaining_hours = [curr_h]
 
-    time_badge = f" • ⏱️ {wx.get('source', '')}" if target_h is not None else " • 🔴 Live Ambient"
-    st.markdown(f"""<div class="mobile-weather-bar">
+                def fmt_hour(h):
+                    return f"{h % 12 or 12}:00 {'PM' if h >= 12 else 'AM'}"
+
+                selected_h_label = st.selectbox(
+                    "Target Outing Time",
+                    remaining_hours,
+                    format_func=fmt_hour,
+                    index=min(2, len(remaining_hours) - 1)
+                )
+                target_h = selected_h_label
+
+        # Telemetry calibrated for target hour
+        wx = get_comprehensive_weather(current_lat, current_lon, target_hour=target_h)
+        active_band = evaluate_thermodynamic_band(wx["temp"], wx["wind_chill"])
+
+        time_badge = f" • ⏱️ {wx.get('source', '')}" if target_h is not None else " • 🔴 Live Ambient"
+        st.markdown(f"""<div class="mobile-weather-bar">
 <div>📍 <strong>{active_location_label}</strong>{time_badge}</div>
 <div>🌡️ <strong>{wx['temp']:.1f}°F</strong> (H: {wx['high']:.0f}° | L: {wx['low']:.0f}°) • 💧 {wx['humidity']}%</div>
 </div>""", unsafe_allow_html=True)
-    
-    today_w = local_now.weekday()
-    default_idx = 0 if today_w in [0, 1, 2, 3, 4] else (1 if today_w == 5 else 4)
         
-    selected_scenario_label = st.selectbox(
-        "🎯 Operational Scenario Context",
-        list(SCENARIO_OPTIONS.keys()),
-        index=default_idx
-    )
-    
-    scen_meta = SCENARIO_OPTIONS[selected_scenario_label]
-    target_badge = scen_meta["badge"]
-    today_str = str(local_now.date())
-    
-    active_lock = st.session_state.locked_fits.get(target_badge)
-    is_locked_today = active_lock is not None and active_lock.get("date") == today_str
-    
-    # ---------------------------------------------------------
-    # WEATHER FACTORING & SCENT FILTERING ENGINE
-    # ---------------------------------------------------------
-    candidate_df = matrix_df.copy()
-
-    # 1. Lock candidate pool to the active temperature band
-    if "Season_Sheet" in candidate_df.columns:
-        band_lower = active_band.lower()
-        if "deep winter" in band_lower:
-            season_kw = "winter|all-season|universal"
-        elif "pre-spring" in band_lower or "crisp fall" in band_lower:
-            season_kw = "pre-spring|crisp fall|fall|all-season|universal"
-        elif "early fall" in band_lower or "spring" in band_lower:
-            season_kw = "early fall|spring|all-season|universal"
-        else:
-            season_kw = "summer|all-season|universal"
-
-        season_mask = candidate_df["Season_Sheet"].astype(str).str.contains(
-            season_kw, case=False, na=False
-        )
-        if season_mask.any():
-            candidate_df = candidate_df[season_mask]
-
-    # 2. Filter by Wardrobe Deployment Mode
-    if rotation_mode == "🎯 Standalone Solo Only":
-        candidate_df = candidate_df[candidate_df["Pairing Type"] == "Standalone Solo Wear"]
-    elif rotation_mode == "🧪 Layering & Mixology Only":
-        candidate_df = candidate_df[candidate_df["Pairing Type"] != "Standalone Solo Wear"]
-
-    # 3. Filter by Operational Scenario Badge (fallback stays locked to season-filtered candidate_df)
-    scen_col = candidate_df.get("Eligible Scenarios", pd.Series([], dtype=str))
-    scenario_filtered_df = candidate_df[scen_col.str.contains(target_badge, case=False, na=False)]
-
-    if scenario_filtered_df.empty:
-        scenario_filtered_df = candidate_df
-        
-    # Weather dynamic filtering
-    weather_tags = []
-    if (wx["humidity"] >= 70 or wx["rain_chance"] >= 35):
-        weather_tags.append("🌧️ Rain/Humidity Anchor")
-        damp_mask = scenario_filtered_df["Scent Profile & Notes Breakdown"].str.contains(
-            "sage|vetiver|leatherwood|ambroxan|oak|birch|ginger|cedar|pepper", case=False, na=False
-        )
-        if damp_mask.any():
-            scenario_filtered_df = scenario_filtered_df[damp_mask]
+        today_w = local_now.weekday()
+        default_idx = 0 if today_w in [0, 1, 2, 3, 4] else (1 if today_w == 5 else 4)
             
-    if wx["wind_chill"] < 50.0:
-        weather_tags.append("❄️ Wind Chill Shield")
-        chill_mask = ~scenario_filtered_df["Scent Profile & Notes Breakdown"].str.contains(
-            "eau fraiche|frozen grapefruit|lime zest|coconut water", case=False, na=False
+        selected_scenario_label = st.selectbox(
+            "🎯 Operational Scenario Context",
+            list(SCENARIO_OPTIONS.keys()),
+            index=default_idx
         )
-        if chill_mask.any():
-            scenario_filtered_df = scenario_filtered_df[chill_mask]
-
-    if wx["high"] >= 78.0:
-        weather_tags.append("☀️ Warm Peak Guard")
-        warm_mask = ~scenario_filtered_df["Scent Profile & Notes Breakdown"].str.contains(
-            "tonka bean|roasted vanilla|smoked agarwood|sweet almond|incense tears", case=False, na=False
-        )
-        if warm_mask.any():
-            scenario_filtered_df = scenario_filtered_df[warm_mask]
-
-    # Anti-repetition filter: Deprioritize fragrances worn in the last 3 days
-    recent_wears_list = get_recent_wears(days=3)
-    if not is_locked_today and len(scenario_filtered_df) > 1 and recent_wears_list:
-        fresh_candidates = scenario_filtered_df[~scenario_filtered_df["Top Layer"].isin(recent_wears_list)]
-        if not fresh_candidates.empty:
-            scenario_filtered_df = fresh_candidates
-
-    def safe_val(val, fallback="N/A"):
-        s = str(val).strip()
-        return fallback if not s or s.lower() == "nan" else s
-
-    if is_locked_today:
-        profile_name = active_lock["profile_name"]
-        top_layer = active_lock["top_layer"]
-        base_layer = active_lock["base_layer"]
-        pairing_type = active_lock["pairing_type"]
-        primer_compat = active_lock["primer_compat"]
-        scent_notes = active_lock["scent_notes"]
-        projection = active_lock.get("projection", scen_meta["cap"])
         
-        # Check if palette was locked independently
-        is_palette_locked = active_lock.get("palette_locked", False)
-        if is_palette_locked:
-            current_opt_idx = active_lock.get("palette_idx", 0)
-        else:
+        scen_meta = SCENARIO_OPTIONS[selected_scenario_label]
+        target_badge = scen_meta["badge"]
+        
+        active_lock = st.session_state.locked_fits.get(target_badge)
+        is_locked_today = active_lock is not None and active_lock.get("date") == today_str
+        
+        # ---------------------------------------------------------
+        # WEATHER FACTORING & SCENT FILTERING ENGINE
+        # ---------------------------------------------------------
+        candidate_df = matrix_df.copy()
+
+        # 1. Lock candidate pool to the active temperature band
+        if "Season_Sheet" in candidate_df.columns:
+            band_lower = active_band.lower()
+            if "deep winter" in band_lower:
+                season_kw = "winter|all-season|universal"
+            elif "pre-spring" in band_lower or "crisp fall" in band_lower:
+                season_kw = "pre-spring|crisp fall|fall|all-season|universal"
+            elif "early fall" in band_lower or "spring" in band_lower:
+                season_kw = "early fall|spring|all-season|universal"
+            else:
+                season_kw = "summer|all-season|universal"
+
+            season_mask = candidate_df["Season_Sheet"].astype(str).str.contains(
+                season_kw, case=False, na=False
+            )
+            if season_mask.any():
+                candidate_df = candidate_df[season_mask]
+
+        # 2. Filter by Wardrobe Deployment Mode
+        if rotation_mode == "🎯 Standalone Solo Only":
+            candidate_df = candidate_df[candidate_df["Pairing Type"] == "Standalone Solo Wear"]
+        elif rotation_mode == "🧪 Layering & Mixology Only":
+            candidate_df = candidate_df[candidate_df["Pairing Type"] != "Standalone Solo Wear"]
+
+        # 3. Filter by Operational Scenario Badge (fallback stays locked to season-filtered candidate_df)
+        scen_col = candidate_df.get("Eligible Scenarios", pd.Series([], dtype=str))
+        scenario_filtered_df = candidate_df[scen_col.str.contains(target_badge, case=False, na=False)]
+
+        if scenario_filtered_df.empty:
+            scenario_filtered_df = candidate_df
+            
+        # Weather dynamic filtering
+        weather_tags = []
+        if (wx["humidity"] >= 70 or wx["rain_chance"] >= 35):
+            weather_tags.append("🌧️ Rain/Humidity Anchor")
+            damp_mask = scenario_filtered_df["Scent Profile & Notes Breakdown"].str.contains(
+                "sage|vetiver|leatherwood|ambroxan|oak|birch|ginger|cedar|pepper", case=False, na=False
+            )
+            if damp_mask.any():
+                scenario_filtered_df = scenario_filtered_df[damp_mask]
+                
+        if wx["wind_chill"] < 50.0:
+            weather_tags.append("❄️ Wind Chill Shield")
+            chill_mask = ~scenario_filtered_df["Scent Profile & Notes Breakdown"].str.contains(
+                "eau fraiche|frozen grapefruit|lime zest|coconut water", case=False, na=False
+            )
+            if chill_mask.any():
+                scenario_filtered_df = scenario_filtered_df[chill_mask]
+
+        if wx["high"] >= 78.0:
+            weather_tags.append("☀️ Warm Peak Guard")
+            warm_mask = ~scenario_filtered_df["Scent Profile & Notes Breakdown"].str.contains(
+                "tonka bean|roasted vanilla|smoked agarwood|sweet almond|incense tears", case=False, na=False
+            )
+            if warm_mask.any():
+                scenario_filtered_df = scenario_filtered_df[warm_mask]
+
+        # Anti-repetition filter: Deprioritize fragrances worn in the last 3 days
+        recent_wears_list = get_recent_wears(days=3)
+        if not is_locked_today and len(scenario_filtered_df) > 1 and recent_wears_list:
+            fresh_candidates = scenario_filtered_df[~scenario_filtered_df["Top Layer"].isin(recent_wears_list)]
+            if not fresh_candidates.empty:
+                scenario_filtered_df = fresh_candidates
+
+        def safe_val(val, fallback="N/A"):
+            s = str(val).strip()
+            return fallback if not s or s.lower() == "nan" else s
+
+        if is_locked_today:
+            profile_name = active_lock["profile_name"]
+            top_layer = active_lock["top_layer"]
+            base_layer = active_lock["base_layer"]
+            pairing_type = active_lock["pairing_type"]
+            primer_compat = active_lock["primer_compat"]
+            scent_notes = active_lock["scent_notes"]
+            projection = active_lock.get("projection", scen_meta["cap"])
+            
+            # Check if palette was locked independently
+            is_palette_locked = active_lock.get("palette_locked", False)
+            if is_palette_locked:
+                current_opt_idx = active_lock.get("palette_idx", 0)
+            else:
+                if "palette_idx" not in st.session_state:
+                    st.session_state.palette_idx = active_lock.get("palette_idx", 0)
+                current_opt_idx = st.session_state.palette_idx
+        elif not scenario_filtered_df.empty:
+            today_num = local_now.date().toordinal()
+            badge_seed = sum(ord(c) for c in target_badge)
+            wx_seed = int(wx["temp"] * 3 + wx["humidity"] + wx["rain_chance"] + wx["wind_chill"])
+            total_seed = today_num + wx_seed + badge_seed + st.session_state.reroll_counter
+            random.seed(total_seed)
+            
+            # Deterministic index for active seed + reroll counter; does not flip upon lock
+            daily_idx = random.randint(0, len(scenario_filtered_df) - 1)
+            daily_choice = scenario_filtered_df.iloc[daily_idx]
+            
+            profile_name = safe_val(daily_choice.get("Custom Profile Name"), "Custom Executive Profile")
+            pairing_type = safe_val(daily_choice.get("Pairing Type"), "Standalone Solo Wear")
+            base_layer = safe_val(daily_choice.get("Base Layer"), "None (Unscented Canvas)")
+            top_layer = safe_val(daily_choice.get("Top Layer"), "Givenchy Gentleman Society")
+            primer_compat = safe_val(daily_choice.get("Particle Primer Compatible"), "Yes")
+            projection = safe_val(daily_choice.get("Projection Strength"), scen_meta["cap"])
+            scent_notes = safe_val(daily_choice.get("Scent Profile & Notes Breakdown"), "Harmonious scent progression tailored to the operational scenario.")
+            
             if "palette_idx" not in st.session_state:
-                st.session_state.palette_idx = active_lock.get("palette_idx", 0)
+                st.session_state.palette_idx = 0
             current_opt_idx = st.session_state.palette_idx
-    elif not scenario_filtered_df.empty:
-        today_num = local_now.date().toordinal()
-        badge_seed = sum(ord(c) for c in target_badge)
-        wx_seed = int(wx["temp"] * 3 + wx["humidity"] + wx["rain_chance"] + wx["wind_chill"])
-        total_seed = today_num + wx_seed + badge_seed + st.session_state.reroll_counter
-        random.seed(total_seed)
-        
-        # Deterministic index for active seed + reroll counter; does not flip upon lock
-        daily_idx = random.randint(0, len(scenario_filtered_df) - 1)
-        daily_choice = scenario_filtered_df.iloc[daily_idx]
-        
-        profile_name = safe_val(daily_choice.get("Custom Profile Name"), "Custom Executive Profile")
-        pairing_type = safe_val(daily_choice.get("Pairing Type"), "Standalone Solo Wear")
-        base_layer = safe_val(daily_choice.get("Base Layer"), "None (Unscented Canvas)")
-        top_layer = safe_val(daily_choice.get("Top Layer"), "Givenchy Gentleman Society")
-        primer_compat = safe_val(daily_choice.get("Particle Primer Compatible"), "Yes")
-        projection = safe_val(daily_choice.get("Projection Strength"), scen_meta["cap"])
-        scent_notes = safe_val(daily_choice.get("Scent Profile & Notes Breakdown"), "Harmonious scent progression tailored to the operational scenario.")
-        
-        if "palette_idx" not in st.session_state:
-            st.session_state.palette_idx = 0
-        current_opt_idx = st.session_state.palette_idx
-    else:
-        profile_name = None
-
-    if profile_name:
-        is_solo = (pairing_type == "Standalone Solo Wear" or "none" in base_layer.lower())
-        is_mixology = (pairing_type == "Cologne Mixology")
-        use_butter = (wx["wind_chill"] < 65.0)
-        canvas_base = "Unscented Body Butter" if use_butter else "Unscented Body Lotion"
-        
-        if is_solo:
-            canvas_recommendation = f"{canvas_base} (Clean Canvas Prep)"
-            canvas_reason = (
-                f"Calibrated for {wx['temp']:.1f}°F air ({wx['humidity']}% humidity). "
-                f"{'Locks moisture against chill' if use_butter else 'Weightless hydration'} without competing with solo notes."
-            )
-        elif is_mixology:
-            canvas_recommendation = f"{canvas_base} (Neutral Layering Canvas)"
-            canvas_reason = (
-                f"Calibrated for {wx['temp']:.1f}°F air ({wx['humidity']}% humidity). "
-                f"Provides a fragrance-free lipid anchor so both colognes bond to skin cleanly without olfactory clash."
-            )
         else:
-            canvas_recommendation = f"{base_layer} (Direct Skin Application)"
-            canvas_reason = "Scented cream lipids provide the foundational base notes and thermal bonding; no neutral lotion needed."
-        
-        spray_strategy = scen_meta["sprays"]
-        if wx["wind"] >= 10.0 or target_badge == "LO":
-            spray_strategy += f" *[Wind Defense: 1 extra mist across collar to counter {wx['wind']:.1f} mph shear].*"
-            
-        if is_solo or is_mixology or "none" in base_layer.lower():
-            wash_rec = "Freshwater Body Wash (Neutral Canvas)"
-        else:
-            clean_base = base_layer.replace(" Cream", "").strip()
-            wash_rec = f"{clean_base} Body Wash"
-            
-        palettes = sartorial_registry.get(profile_name) or sartorial_registry.get(f"{base_layer} + {top_layer}")
-        if not palettes:
-            palettes = [DEFAULT_PALETTE]
-        elif isinstance(palettes, dict):
-            palettes = [palettes]
-            
-        active_opt_idx = current_opt_idx % len(palettes)
-        sartorial = palettes[active_opt_idx]
-        opt_num_display = sartorial.get("opt_num", active_opt_idx + 1)
-        total_opts = len(palettes)
-        badge_style = "badge-solo" if is_solo else "badge-tag"
-        is_fav = profile_name in st.session_state.favorites
-        fav_badge_html = '<span class="badge-tag" style="background-color: rgba(241, 196, 15, 0.2); color: #F1C40F; border: 1px solid rgba(241, 196, 15, 0.5);">⭐ FAVORITE</span>' if is_fav else ""
-        
-        # Universal Scenario Transition Bridge
-        # Check if any other scenario was locked or logged earlier today
-        prev_fit = None
-        prev_scenario = None
+            profile_name = None
 
-        # 1. Check if any other scenario is currently locked for today
-        for sc_badge, lock_data in st.session_state.locked_fits.items():
-            if sc_badge != target_badge and lock_data.get("date") == today_str:
-                prev_fit = lock_data
-                prev_scenario = sc_badge
-                break
+        if profile_name:
+            is_solo = (pairing_type == "Standalone Solo Wear" or "none" in base_layer.lower())
+            is_mixology = (pairing_type == "Cologne Mixology")
+            use_butter = (wx["wind_chill"] < 65.0)
+            canvas_base = "Unscented Body Butter" if use_butter else "Unscented Body Lotion"
+            
+            if is_solo:
+                canvas_recommendation = f"{canvas_base} (Clean Canvas Prep)"
+                canvas_reason = (
+                    f"Calibrated for {wx['temp']:.1f}°F air ({wx['humidity']}% humidity). "
+                    f"{'Locks moisture against chill' if use_butter else 'Weightless hydration'} without competing with solo notes."
+                )
+            elif is_mixology:
+                canvas_recommendation = f"{canvas_base} (Neutral Layering Canvas)"
+                canvas_reason = (
+                    f"Calibrated for {wx['temp']:.1f}°F air ({wx['humidity']}% humidity). "
+                    f"Provides a fragrance-free lipid anchor so both colognes bond to skin cleanly without olfactory clash."
+                )
+            else:
+                canvas_recommendation = f"{base_layer} (Direct Skin Application)"
+                canvas_reason = "Scented cream lipids provide the foundational base notes and thermal bonding; no neutral lotion needed."
+            
+            spray_strategy = scen_meta["sprays"]
+            if wx["wind"] >= 10.0 or target_badge == "LO":
+                spray_strategy += f" *[Wind Defense: 1 extra mist across collar to counter {wx['wind']:.1f} mph shear].*"
+                
+            if is_solo or is_mixology or "none" in base_layer.lower():
+                wash_rec = "Freshwater Body Wash (Neutral Canvas)"
+            else:
+                clean_base = base_layer.replace(" Cream", "").strip()
+                wash_rec = f"{clean_base} Body Wash"
+                
+            palettes = sartorial_registry.get(profile_name) or sartorial_registry.get(f"{base_layer} + {top_layer}")
+            if not palettes:
+                palettes = [DEFAULT_PALETTE]
+            elif isinstance(palettes, dict):
+                palettes = [palettes]
+                
+            active_opt_idx = current_opt_idx % len(palettes)
+            sartorial = palettes[active_opt_idx]
+            opt_num_display = sartorial.get("opt_num", active_opt_idx + 1)
+            total_opts = len(palettes)
+            badge_style = "badge-solo" if is_solo else "badge-tag"
+            is_fav = profile_name in st.session_state.favorites
+            fav_badge_html = '<span class="badge-tag" style="background-color: rgba(241, 196, 15, 0.2); color: #F1C40F; border: 1px solid rgba(241, 196, 15, 0.5);">⭐ FAVORITE</span>' if is_fav else ""
+            
+            # Universal Scenario Transition Bridge
+            prev_fit = None
+            prev_scenario = None
 
-        # 2. Check wear history for earlier wears today if not in active locks
-        if not prev_fit and st.session_state.wear_history:
-            today_wears = [h for h in st.session_state.wear_history if h.get("date") == today_str and h.get("scenario") != target_badge]
-            if today_wears:
-                prev_fit = today_wears[-1]
-                prev_scenario = prev_fit.get("scenario")
+            # 1. Check if any other scenario is currently locked for today
+            for sc_badge, lock_data in st.session_state.locked_fits.items():
+                if sc_badge != target_badge and lock_data.get("date") == today_str:
+                    prev_fit = lock_data
+                    prev_scenario = sc_badge
+                    break
 
-        if prev_fit and prev_fit.get("top_layer") != top_layer:
-            trans_eval = evaluate_scenario_transition(
-                prev_fit.get("top_layer", ""),
-                top_layer,
-                prev_badge=prev_scenario,
-                new_badge=target_badge
-            )
-            if trans_eval:
-                st.markdown(f"""<div style="background-color: #161B22; border-left: 5px solid {trans_eval['badge_color']}; border-radius: 8px; padding: 12px 16px; margin-bottom: 12px; box-shadow: 0 4px 10px rgba(0,0,0,0.3);">
+            # 2. Check wear history for earlier wears today if not in active locks
+            if not prev_fit and st.session_state.wear_history:
+                today_wears = [h for h in st.session_state.wear_history if h.get("date") == today_str and h.get("scenario") != target_badge]
+                if today_wears:
+                    prev_fit = today_wears[-1]
+                    prev_scenario = prev_fit.get("scenario")
+
+            if prev_fit and prev_fit.get("top_layer") != top_layer:
+                trans_eval = evaluate_scenario_transition(
+                    prev_fit.get("top_layer", ""),
+                    top_layer,
+                    prev_badge=prev_scenario,
+                    new_badge=target_badge
+                )
+                if trans_eval:
+                    st.markdown(f"""<div style="background-color: #161B22; border-left: 5px solid {trans_eval['badge_color']}; border-radius: 8px; padding: 12px 16px; margin-bottom: 12px; box-shadow: 0 4px 10px rgba(0,0,0,0.3);">
 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
 <strong style="color: {trans_eval['badge_color']}; font-size: 13px;">🔄 SCENARIO TRANSITION BRIDGE</strong>
 <span style="font-size: 11px; font-weight: 600; color: #8B949E;">PREVIOUS: {prev_scenario} ({prev_fit.get('top_layer', '').split('(')[0].strip()}) ➔ ACTIVE: {target_badge}</span>
@@ -485,11 +493,11 @@ with tab_briefing:
 <div style="font-size: 12.5px; color: #58A6FF; font-style: italic;">🎯 Protocol: {trans_eval['protocol']}</div>
 </div>""", unsafe_allow_html=True)
 
-        lock_status_html = f'<span class="locked-badge">🔒 LOCKED FOR TODAY ({target_badge}) • {active_lock.get("locked_time", "")}</span>' if is_locked_today else ''
-        
-        # Primary Recipe Card (0-indent margin flush)
-        st.markdown(
-            f"""<div class="metric-card">
+            lock_status_html = f'<span class="locked-badge">🔒 LOCKED FOR TODAY ({target_badge}) • {active_lock.get("locked_time", "")}</span>' if is_locked_today else ''
+            
+            # Primary Recipe Card (0-indent margin flush)
+            st.markdown(
+                f"""<div class="metric-card">
 <div style="margin-bottom: 6px;">
 {lock_status_html}
 {fav_badge_html}
@@ -510,90 +518,90 @@ with tab_briefing:
 </div>
 <p style="font-style: italic; color: #8B949E; font-size: 13.5px; margin-bottom: 0;">"{scent_notes}"</p>
 </div>""",
-            unsafe_allow_html=True,
-        )
-        
-                # Action Row: Lock & Log Wear, Favorite, and Roll Alternative
-        act_col1, act_col2, act_col3 = st.columns([1.2, 1, 1.2])
-        with act_col1:
-            if is_locked_today:
-                if st.button(f"🔓 Unlock / Reshuffle ({target_badge})", use_container_width=True):
-                    delete_locked_fit(target_badge)
-                    del st.session_state.locked_fits[target_badge]
-                    st.rerun()
-            else:
-                if st.button(f"🔒 Lock & Log ({target_badge})", use_container_width=True):
-                    fit_info = {
-                        "date": today_str,
-                        "badge": target_badge,
+                unsafe_allow_html=True,
+            )
+            
+            # Action Row: Lock & Log Wear, Favorite, and Roll Alternative
+            act_col1, act_col2, act_col3 = st.columns([1.2, 1, 1.2])
+            with act_col1:
+                if is_locked_today:
+                    if st.button(f"🔓 Unlock / Reshuffle ({target_badge})", use_container_width=True):
+                        delete_locked_fit(target_badge)
+                        del st.session_state.locked_fits[target_badge]
+                        st.rerun()
+                else:
+                    if st.button(f"🔒 Lock & Log ({target_badge})", use_container_width=True):
+                        fit_info = {
+                            "date": today_str,
+                            "badge": target_badge,
+                            "profile_name": profile_name,
+                            "top_layer": top_layer,
+                            "base_layer": base_layer,
+                            "pairing_type": pairing_type,
+                            "primer_compat": primer_compat,
+                            "scent_notes": scent_notes,
+                            "projection": projection,
+                            "palette_idx": active_opt_idx,
+                            "palette_locked": False,
+                            "locked_time": local_now.strftime("%I:%M %p")
+                        }
+                        st.session_state.locked_fits[target_badge] = fit_info
+                        save_locked_fit(target_badge, fit_info)
+
+                        # Initial wear log
+                        wear_payload = {
+                            "date": today_str,
+                            "scenario": target_badge,
+                            "profile_name": profile_name,
+                            "top_layer": top_layer,
+                            "base_layer": base_layer,
+                            "temp": wx["temp"],
+                            "palette": sartorial["name"],
+                            "logged_at": local_now.strftime("%I:%M %p")
+                        }
+                        log_wear(wear_payload)
+                        st.session_state.wear_history = load_wear_history()
+                        st.toast(f"Locked Fragrance: {top_layer}! Palette remains open.", icon="🎯")
+                        st.rerun()
+
+            with act_col2:
+                fav_btn_label = "★ Favorited" if is_fav else "☆ Favorite"
+                if st.button(fav_btn_label, use_container_width=True):
+                    recipe_payload = {
                         "profile_name": profile_name,
                         "top_layer": top_layer,
                         "base_layer": base_layer,
                         "pairing_type": pairing_type,
-                        "primer_compat": primer_compat,
                         "scent_notes": scent_notes,
-                        "projection": projection,
-                        "palette_idx": active_opt_idx,
-                        "palette_locked": False,  # <--- Palette remains open for independent selection
-                        "locked_time": local_now.strftime("%I:%M %p")
-                    }
-                    st.session_state.locked_fits[target_badge] = fit_info
-                    save_locked_fit(target_badge, fit_info)
-
-                    # Initial wear log
-                    wear_payload = {
-                        "date": today_str,
                         "scenario": target_badge,
-                        "profile_name": profile_name,
-                        "top_layer": top_layer,
-                        "base_layer": base_layer,
-                        "temp": wx["temp"],
-                        "palette": sartorial["name"],
-                        "logged_at": local_now.strftime("%I:%M %p")
+                        "projection": projection
                     }
-                    log_wear(wear_payload)
-                    st.session_state.wear_history = load_wear_history()
-                    st.toast(f"Locked Fragrance: {top_layer}! Palette remains open.", icon="🎯")
+                    added = toggle_favorite(profile_name, recipe_payload)
+                    st.session_state.favorites = load_favorites()
+                    st.toast(f"{'Saved to' if added else 'Removed from'} Favorites!", icon="⭐" if added else "🗑️")
                     st.rerun()
 
-        with act_col2:
-            fav_btn_label = "★ Favorited" if is_fav else "☆ Favorite"
-            if st.button(fav_btn_label, use_container_width=True):
-                recipe_payload = {
-                    "profile_name": profile_name,
-                    "top_layer": top_layer,
-                    "base_layer": base_layer,
-                    "pairing_type": pairing_type,
-                    "scent_notes": scent_notes,
-                    "scenario": target_badge,
-                    "projection": projection
-                }
-                added = toggle_favorite(profile_name, recipe_payload)
-                st.session_state.favorites = load_favorites()
-                st.toast(f"{'Saved to' if added else 'Removed from'} Favorites!", icon="⭐" if added else "🗑️")
-                st.rerun()
+            with act_col3:
+                if not is_locked_today:
+                    if st.button("🎲 Roll Alternative", use_container_width=True):
+                        st.session_state.reroll_counter += 1
+                        if "palette_idx" in st.session_state:
+                            st.session_state.palette_idx = 0
+                        st.rerun()
+                else:
+                    st.caption(f"🔒 Locked at {active_lock.get('locked_time', 'Today')}")
 
-        with act_col3:
-            if not is_locked_today:
-                if st.button("🎲 Roll Alternative", use_container_width=True):
-                    st.session_state.reroll_counter += 1
-                    if "palette_idx" in st.session_state:
-                        st.session_state.palette_idx = 0
-                    st.rerun()
-            else:
-                st.caption(f"🔒 Locked at {active_lock.get('locked_time', 'Today')}")
+            # Recent Wears Strip (Last 3 days)
+            if st.session_state.wear_history:
+                recent_summary = []
+                for h in reversed(st.session_state.wear_history[-4:]):
+                    recent_summary.append(f"**{h.get('top_layer', '').split('/')[0].strip()}** ({h.get('scenario')}, {h.get('date')[5:]})")
+                if recent_summary:
+                    st.markdown(f"<div style='font-size: 12px; color: #8B949E; margin-bottom: 8px;'>🕒 <strong>Recent Wears:</strong> {' • '.join(recent_summary)}</div>", unsafe_allow_html=True)
 
-        # Recent Wears Strip (Last 3 days)
-        if st.session_state.wear_history:
-            recent_summary = []
-            for h in reversed(st.session_state.wear_history[-4:]):
-                recent_summary.append(f"**{h.get('top_layer', '').split('/')[0].strip()}** ({h.get('scenario')}, {h.get('date')[5:]})")
-            if recent_summary:
-                st.markdown(f"<div style='font-size: 12px; color: #8B949E; margin-bottom: 8px;'>🕒 <strong>Recent Wears:</strong> {' • '.join(recent_summary)}</div>", unsafe_allow_html=True)
-
-        # Application Strategy Card
-        st.markdown(
-            f"""<div class="sartorial-card">
+            # Application Strategy Card
+            st.markdown(
+                f"""<div class="sartorial-card">
 <h4 style="color: #58A6FF; margin: 0 0 8px 0; font-size: 16px;">🎯 Application Strategy</h4>
 <div style="font-size: 13.5px; color: #E6EDF3; line-height: 1.5;">
 • <strong>Target Sillage Cap:</strong> {scen_meta['cap']}<br>
@@ -603,21 +611,21 @@ with tab_briefing:
 <span style="color: #8B949E; font-size: 12.5px; font-style: italic;">{canvas_reason}</span>
 </div>
 </div>""",
-            unsafe_allow_html=True,
-        )
+                unsafe_allow_html=True,
+            )
 
-        # Determine palette lock status
-        is_palette_locked = is_locked_today and active_lock.get("palette_locked", False)
-        palette_badge = (
-            f'<span class="locked-badge" style="background-color: rgba(57, 211, 83, 0.2); color: #39D353; border-color: rgba(57, 211, 83, 0.5);">'
-            f'🔒 PALETTE LOCKED</span>'
-            if is_palette_locked else
-            '<span class="badge-tag" style="background-color: rgba(255, 255, 255, 0.08); color: #8B949E;">⏳ PALETTE OPEN</span>'
-        )
+            # Determine palette lock status
+            is_palette_locked = is_locked_today and active_lock.get("palette_locked", False)
+            palette_badge = (
+                f'<span class="locked-badge" style="background-color: rgba(57, 211, 83, 0.2); color: #39D353; border-color: rgba(57, 211, 83, 0.5);">'
+                f'🔒 PALETTE LOCKED</span>'
+                if is_palette_locked else
+                '<span class="badge-tag" style="background-color: rgba(255, 255, 255, 0.08); color: #8B949E;">⏳ PALETTE OPEN</span>'
+            )
 
-        # Sartorial Harmony Card
-        st.markdown(
-            f"""<div class="sartorial-card">
+            # Sartorial Harmony Card
+            st.markdown(
+                f"""<div class="sartorial-card">
 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
 <div style="display: flex; align-items: center; gap: 8px;">
 <h4 style="color: #58A6FF; margin: 0; font-size: 16px;">🎨 Sartorial Color Harmony</h4>
@@ -632,49 +640,266 @@ with tab_briefing:
 </div>
 <div style="font-size: 13px; color: #8B949E; margin-bottom: 6px;">{sartorial['styling']}</div>
 </div>""",
-            unsafe_allow_html=True,
-        )
+                unsafe_allow_html=True,
+            )
 
-        # Independent Sartorial Palette Controls
-        if is_palette_locked:
-            if st.button("🔓 Unlock / Reshuffle Palette", use_container_width=True):
-                active_lock["palette_locked"] = False
-                save_locked_fit(target_badge, active_lock)
-                st.session_state.locked_fits[target_badge] = active_lock
+            # Independent Sartorial Palette Controls
+            if is_palette_locked:
+                if st.button("🔓 Unlock / Reshuffle Palette", use_container_width=True):
+                    active_lock["palette_locked"] = False
+                    save_locked_fit(target_badge, active_lock)
+                    st.session_state.locked_fits[target_badge] = active_lock
+                    st.rerun()
+            else:
+                p_col1, p_col2 = st.columns([1.2, 1.2])
+                with p_col1:
+                    if st.button("🎨 Next Colorway Option", use_container_width=True):
+                        st.session_state.palette_idx = (current_opt_idx + 1) % total_opts
+                        st.rerun()
+                with p_col2:
+                    lock_pal_label = f"🔒 Lock Palette (Option {opt_num_display})"
+                    if st.button(lock_pal_label, use_container_width=True):
+                        if is_locked_today:
+                            active_lock["palette_idx"] = active_opt_idx
+                            active_lock["palette_locked"] = True
+                            active_lock["palette_name"] = sartorial["name"]
+                            save_locked_fit(target_badge, active_lock)
+                            st.session_state.locked_fits[target_badge] = active_lock
+
+                            # Update wear history entry with final locked palette
+                            wear_payload = {
+                                "date": today_str,
+                                "scenario": target_badge,
+                                "profile_name": profile_name,
+                                "top_layer": top_layer,
+                                "base_layer": base_layer,
+                                "temp": wx["temp"],
+                                "palette": sartorial["name"],
+                                "logged_at": local_now.strftime("%I:%M %p")
+                            }
+                            log_wear(wear_payload)
+                            st.session_state.wear_history = load_wear_history()
+                        else:
+                            st.session_state.palette_idx = active_opt_idx
+                        st.toast(f"Locked Palette: {sartorial['name']}!", icon="🎨")
+                        st.rerun()
+
+    else:
+        # ---------------------------------------------------------
+        # 7-DAY WEEKLY OPS SIMULATOR
+        # ---------------------------------------------------------
+        st.markdown(f"""<div class="mobile-weather-bar">
+<div>📍 <strong>{active_location_label}</strong> • 📅 7-Day Forecast Lineup</div>
+<div style="font-size: 12px; color: #8B949E;">Sequential 3-day anti-fatigue rotation active</div>
+</div>""", unsafe_allow_html=True)
+
+        if "week_reroll_offsets" not in st.session_state:
+            st.session_state.week_reroll_offsets = {i: 0 for i in range(7)}
+
+        ctrl_c1, ctrl_c2 = st.columns([2, 1])
+        with ctrl_c1:
+            sim_rotation_mode = st.selectbox(
+                "Weekly Wardrobe Mode",
+                ["🔄 All Valid Options (Solo + Layering)", "🎯 Standalone Solo Only", "🧪 Layering & Mixology Only"],
+                key="week_rot_mode"
+            )
+        with ctrl_c2:
+            st.markdown("<br>", unsafe_allow_html=True)
+            if st.button("🎲 Reshuffle Full Week", use_container_width=True):
+                for i in range(7):
+                    st.session_state.week_reroll_offsets[i] += 1
                 st.rerun()
-        else:
-            p_col1, p_col2 = st.columns([1.2, 1.2])
-            with p_col1:
-                if st.button("🎨 Next Colorway Option", use_container_width=True):
-                    st.session_state.palette_idx = (current_opt_idx + 1) % total_opts
-                    st.rerun()
-            with p_col2:
-                lock_pal_label = f"🔒 Lock Palette (Option {opt_num_display})"
-                if st.button(lock_pal_label, use_container_width=True):
-                    if is_locked_today:
-                        active_lock["palette_idx"] = active_opt_idx
-                        active_lock["palette_locked"] = True
-                        active_lock["palette_name"] = sartorial["name"]
-                        save_locked_fit(target_badge, active_lock)
-                        st.session_state.locked_fits[target_badge] = active_lock
 
-                        # Update wear history entry with final locked palette
-                        wear_payload = {
-                            "date": today_str,
-                            "scenario": target_badge,
-                            "profile_name": profile_name,
-                            "top_layer": top_layer,
-                            "base_layer": base_layer,
-                            "temp": wx["temp"],
-                            "palette": sartorial["name"],
-                            "logged_at": local_now.strftime("%I:%M %p")
-                        }
-                        log_wear(wear_payload)
-                        st.session_state.wear_history = load_wear_history()
+        weekly_wx = get_weekly_forecast(current_lat, current_lon, days=7)
+
+        if not weekly_wx:
+            st.warning("Unable to retrieve 7-day forecast telemetry right now. Try refreshing in a moment.")
+        else:
+            SCENARIO_CODES = {
+                "WP": "💼 Work & Professional",
+                "EC": "☕ Everyday & Casual",
+                "LO": "🌊 Leisure & Outdoor",
+                "DN": "🍸 Date Night & Evening",
+                "NL": "🪩 Nightlife & Lounges"
+            }
+
+            with st.expander("⚙️ Customize Daily Scenarios (Mon–Thu: WP | Fri: EC | Sat: LO | Sun: DN)", expanded=False):
+                ov_cols = st.columns(7)
+                custom_badges = {}
+                for idx, day_wx in enumerate(weekly_wx):
+                    dt_obj = datetime.date.fromisoformat(day_wx["date"])
+                    wday = dt_obj.weekday()
+                    default_code = "WP" if wday in [0, 1, 2, 3] else ("EC" if wday == 4 else ("LO" if wday == 5 else "DN"))
+                    code_list = list(SCENARIO_CODES.keys())
+                    with ov_cols[idx]:
+                        chosen_code = st.selectbox(
+                            f"{dt_obj.strftime('%a %m/%d')}",
+                            code_list,
+                            index=code_list.index(default_code),
+                            key=f"wk_scen_{day_wx['date']}"
+                        )
+                        custom_badges[idx] = chosen_code
+
+            # Seed rolling cooldown with recent logged wears from the past 3 days
+            rolling_recent_tops = []
+            if st.session_state.wear_history:
+                cutoff = local_now.date() - datetime.timedelta(days=3)
+                for h in st.session_state.wear_history:
+                    try:
+                        if datetime.date.fromisoformat(str(h.get("date", ""))) >= cutoff:
+                            rolling_recent_tops.append(str(h.get("top_layer", "")).strip().lower())
+                    except Exception:
+                        pass
+
+            simulated_lineup = []
+
+            for idx, day_wx in enumerate(weekly_wx):
+                dt_obj = datetime.date.fromisoformat(day_wx["date"])
+                day_badge = custom_badges.get(idx, "WP")
+
+                # 1. Lock candidate pool to day's thermodynamic seasonal bracket
+                pool = matrix_df.copy()
+                if "Season_Sheet" in pool.columns:
+                    b_low = day_wx["band"].lower()
+                    if "deep winter" in b_low:
+                        s_kw = "winter|all-season|universal"
+                    elif "pre-spring" in b_low or "crisp fall" in b_low:
+                        s_kw = "pre-spring|crisp fall|fall|all-season|universal"
+                    elif "early fall" in b_low or "spring" in b_low:
+                        s_kw = "early fall|spring|all-season|universal"
                     else:
-                        st.session_state.palette_idx = active_opt_idx
-                    st.toast(f"Locked Palette: {sartorial['name']}!", icon="🎨")
-                    st.rerun()
+                        s_kw = "summer|all-season|universal"
+
+                    s_mask = pool["Season_Sheet"].astype(str).str.contains(s_kw, case=False, na=False)
+                    if s_mask.any():
+                        pool = pool[s_mask]
+
+                # 2. Wardrobe deployment filter
+                if sim_rotation_mode == "🎯 Standalone Solo Only":
+                    pool = pool[pool["Pairing Type"] == "Standalone Solo Wear"]
+                elif sim_rotation_mode == "🧪 Layering & Mixology Only":
+                    pool = pool[pool["Pairing Type"] != "Standalone Solo Wear"]
+
+                # 3. Scenario badge filter
+                scen_s = pool.get("Eligible Scenarios", pd.Series([], dtype=str))
+                scen_pool = pool[scen_s.str.contains(day_badge, case=False, na=False)]
+                if scen_pool.empty:
+                    scen_pool = pool
+
+                # 4. Weather hazard adjustments (rain/humidity & wind chill)
+                if day_wx["rain_chance"] >= 40:
+                    damp_m = scen_pool["Scent Profile & Notes Breakdown"].str.contains(
+                        "sage|vetiver|leatherwood|ambroxan|oak|birch|ginger|cedar|pepper", case=False, na=False
+                    )
+                    if damp_m.any():
+                        scen_pool = scen_pool[damp_m]
+
+                if day_wx["wind_chill"] < 50.0:
+                    chill_m = ~scen_pool["Scent Profile & Notes Breakdown"].str.contains(
+                        "eau fraiche|frozen grapefruit|lime zest|coconut water", case=False, na=False
+                    )
+                    if chill_m.any():
+                        scen_pool = scen_pool[chill_m]
+
+                # 5. Rolling 3-day anti-fatigue filter across the simulated week
+                if rolling_recent_tops and len(scen_pool) > 1:
+                    recent_window = rolling_recent_tops[-3:]
+                    fresh_pool = scen_pool[
+                        ~scen_pool["Top Layer"].astype(str).str.strip().str.lower().isin(recent_window)
+                    ]
+                    if not fresh_pool.empty:
+                        scen_pool = fresh_pool
+
+                # Deterministic selection per day + individual day reroll offset
+                day_seed = dt_obj.toordinal() + sum(ord(c) for c in day_badge) + st.session_state.week_reroll_offsets[idx]
+                random.seed(day_seed)
+                pick = scen_pool.iloc[random.randint(0, len(scen_pool) - 1)] if not scen_pool.empty else matrix_df.iloc[0]
+
+                top_name = str(pick.get("Top Layer", "Givenchy Gentleman Society")).strip()
+                base_name = str(pick.get("Base Layer", "None")).strip()
+                prof_name = str(pick.get("Custom Profile Name", "Custom Profile")).strip()
+                p_type = str(pick.get("Pairing Type", "Standalone Solo Wear")).strip()
+                rolling_recent_tops.append(top_name.lower())
+
+                # Canvas & Palette lookup
+                use_butter = day_wx["wind_chill"] < 65.0
+                canvas_prep = "Unscented Body Butter" if use_butter else "Unscented Body Lotion"
+                pal_opts = sartorial_registry.get(prof_name) or [DEFAULT_PALETTE]
+                pal = pal_opts[0]
+
+                simulated_lineup.append({
+                    "idx": idx,
+                    "dt_obj": dt_obj,
+                    "wx": day_wx,
+                    "badge": day_badge,
+                    "profile_name": prof_name,
+                    "top_layer": top_name,
+                    "base_layer": base_name,
+                    "pairing_type": p_type,
+                    "canvas": canvas_prep,
+                    "palette": pal,
+                    "notes": str(pick.get("Scent Profile & Notes Breakdown", "")).strip()
+                })
+
+            # Render Daily Cards
+            for item in simulated_lineup:
+                d_wx = item["wx"]
+                dt_label = item["dt_obj"].strftime("%A, %b %d")
+                is_today_tag = " • TODAY" if item["dt_obj"] == local_now.date() else ""
+                pivot_html = (
+                    f"<span class='badge-weather'>⚠️ Morning Swing: {d_wx['swing_pivot'].split('(')[0].strip()}</span>"
+                    if d_wx["swing_pivot"] else ""
+                )
+                pal = item["palette"]
+
+                st.markdown(f"""<div class="metric-card" style="padding: 14px 16px; margin-bottom: 8px;">
+<div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 6px;">
+    <strong style="color: #E6EDF3; font-size: 15px;">{dt_label}{is_today_tag}</strong>
+    <div>
+        <span class="badge-scenario">{item['badge']}</span>
+        <span class="badge-tag">{d_wx['band'].split('(')[0].strip()}</span>
+        {pivot_html}
+    </div>
+</div>
+<div style="font-size: 12.5px; color: #8B949E; margin-bottom: 8px;">
+    🌡️ H: <strong>{d_wx['high']:.0f}°F</strong> / L: <strong>{d_wx['low']:.0f}°F</strong> (Feels {d_wx['wind_chill']:.0f}°F) • 🌧️ {d_wx['rain_chance']}% Rain • 💨 {d_wx['wind']:.0f} mph
+</div>
+<div style="font-size: 17px; font-weight: 700; color: #58A6FF; margin-bottom: 4px;">{item['profile_name']}</div>
+<div style="font-size: 13.5px; color: #C9D1D9; margin-bottom: 6px;">
+    <strong>Base:</strong> {item['base_layer']} &nbsp;|&nbsp; <strong>Top:</strong> {item['top_layer']}
+</div>
+<div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 12.5px; color: #8B949E; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 8px;">
+    <span>🧴 Canvas: <strong>{item['canvas']}</strong></span>
+    <span><span class="swatch-box" style="background-color: {pal['primary']};"></span><span class="swatch-box" style="background-color: {pal['accent']};"></span> {pal['name']}</span>
+</div>
+</div>""", unsafe_allow_html=True)
+
+                b_col1, b_col2 = st.columns([1, 1])
+                with b_col1:
+                    if st.button(f"🎲 Reroll {item['dt_obj'].strftime('%a')}", key=f"reroll_wk_{item['idx']}", use_container_width=True):
+                        st.session_state.week_reroll_offsets[item["idx"]] += 1
+                        st.rerun()
+                with b_col2:
+                    if item["dt_obj"] == local_now.date():
+                        if st.button(f"🔒 Lock Today ({item['badge']})", key="lock_from_wk_today", use_container_width=True):
+                            fit_info = {
+                                "date": today_str,
+                                "badge": item["badge"],
+                                "profile_name": item["profile_name"],
+                                "top_layer": item["top_layer"],
+                                "base_layer": item["base_layer"],
+                                "pairing_type": item["pairing_type"],
+                                "primer_compat": "Yes",
+                                "scent_notes": item["notes"],
+                                "projection": "Controlled",
+                                "palette_idx": 0,
+                                "palette_locked": False,
+                                "locked_time": local_now.strftime("%I:%M %p")
+                            }
+                            st.session_state.locked_fits[item["badge"]] = fit_info
+                            save_locked_fit(item["badge"], fit_info)
+                            st.toast(f"Locked {item['top_layer']} for today!", icon="🔒")
+                            st.rerun()
 
 # ---------------------------------------------------------
 # TAB 2: MATRIX EXPLORER
