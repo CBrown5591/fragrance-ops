@@ -12,9 +12,61 @@ from config import (
     DEFAULT_PALETTE
 )
 from weather_engine import (
-    get_comprehensive_weather, get_trip_weather, get_weekly_forecast,
+    get_comprehensive_weather, get_trip_weather,
     search_city_geocoding, reverse_geocode_coords, evaluate_thermodynamic_band
 )
+try:
+    from weather_engine import get_weekly_forecast
+except ImportError:
+    import requests as _req
+
+    @st.cache_data(ttl=1800)
+    def get_weekly_forecast(lat, lon, days=7):
+        url = (
+            f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}"
+            "&daily=temperature_2m_max,temperature_2m_min,apparent_temperature_max,"
+            "apparent_temperature_min,precipitation_probability_max,wind_speed_10m_max"
+            f"&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=auto&forecast_days={days}"
+        )
+        try:
+            r = _req.get(url, timeout=8).json()
+            daily = r.get("daily", {})
+            dates = daily.get("time", [])
+            highs = daily.get("temperature_2m_max", [])
+            lows = daily.get("temperature_2m_min", [])
+            app_highs = daily.get("apparent_temperature_max", [])
+            app_lows = daily.get("apparent_temperature_min", [])
+            rain_probs = daily.get("precipitation_probability_max", [])
+            winds = daily.get("wind_speed_10m_max", [])
+
+            forecast_days = []
+            for i in range(len(dates)):
+                hi = float(highs[i]) if i < len(highs) else 65.0
+                lo = float(lows[i]) if i < len(lows) else 50.0
+                app_hi = float(app_highs[i]) if i < len(app_highs) else hi
+                app_lo = float(app_lows[i]) if i < len(app_lows) else lo
+                rain = int(rain_probs[i]) if i < len(rain_probs) else 0
+                wind = float(winds[i]) if i < len(winds) else 5.0
+
+                day_temp = round((hi * 0.7) + (lo * 0.3), 1)
+                day_feel = round((app_hi * 0.7) + (app_lo * 0.3), 1)
+                primary_band = evaluate_thermodynamic_band(day_temp, day_feel)
+                morning_band = evaluate_thermodynamic_band(lo, app_lo)
+
+                forecast_days.append({
+                    "date": dates[i],
+                    "temp": day_temp,
+                    "high": hi,
+                    "low": lo,
+                    "wind_chill": day_feel,
+                    "rain_chance": rain,
+                    "wind": wind,
+                    "band": primary_band,
+                    "swing_pivot": morning_band if morning_band != primary_band else None,
+                })
+            return forecast_days
+        except Exception:
+            return []
 try:
     from data_layer import (
         fetch_matrix_from_drive, load_locked_fits,
