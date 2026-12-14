@@ -102,6 +102,58 @@ def get_comprehensive_weather(lat, lon, target_hour=None):
     except Exception:
         return _get_regional_fallback(lat, source_label="Regional Climate Fallback")
 
+    @st.cache_data(ttl=1800)
+    def get_weekly_forecast(lat, lon, days=7):
+    """Fetches a multi-day forecast (up to 16 days) from Open-Meteo for the Weekly Simulator."""
+    url = (
+        f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}"
+        "&daily=temperature_2m_max,temperature_2m_min,apparent_temperature_max,"
+        "apparent_temperature_min,precipitation_probability_max,wind_speed_10m_max"
+        f"&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=auto&forecast_days={days}"
+    )
+    try:
+        r = requests.get(url, timeout=6).json()
+        daily = r.get("daily", {})
+        dates = daily.get("time", [])
+        highs = daily.get("temperature_2m_max", [])
+        lows = daily.get("temperature_2m_min", [])
+        app_highs = daily.get("apparent_temperature_max", [])
+        app_lows = daily.get("apparent_temperature_min", [])
+        rain_probs = daily.get("precipitation_probability_max", [])
+        winds = daily.get("wind_speed_10m_max", [])
+
+        forecast_days = []
+        for i in range(len(dates)):
+            hi = float(highs[i]) if i < len(highs) else 65.0
+            lo = float(lows[i]) if i < len(lows) else 50.0
+            app_hi = float(app_highs[i]) if i < len(app_highs) else hi
+            app_lo = float(app_lows[i]) if i < len(app_lows) else lo
+            rain = int(rain_probs[i]) if i < len(rain_probs) else 0
+            wind = float(winds[i]) if i < len(winds) else 5.0
+
+            # Daytime representative temp weighted toward afternoon high
+            day_temp = round((hi * 0.7) + (lo * 0.3), 1)
+            day_feel = round((app_hi * 0.7) + (app_lo * 0.3), 1)
+
+            primary_band = evaluate_thermodynamic_band(day_temp, day_feel)
+            morning_band = evaluate_thermodynamic_band(lo, app_lo)
+            swing_pivot = morning_band if morning_band != primary_band else None
+
+            forecast_days.append({
+                "date": dates[i],
+                "temp": day_temp,
+                "high": hi,
+                "low": lo,
+                "wind_chill": day_feel,
+                "rain_chance": rain,
+                "wind": wind,
+                "band": primary_band,
+                "swing_pivot": swing_pivot
+            })
+        return forecast_days
+    except Exception:
+        return []
+
 
 @st.cache_data(ttl=3600)
 def search_city_geocoding(query):
