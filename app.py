@@ -67,6 +67,7 @@ except ImportError:
             return forecast_days
         except Exception:
             return []
+
 try:
     from data_layer import (
         fetch_matrix_from_drive, load_locked_fits,
@@ -83,10 +84,12 @@ except ImportError:
     def load_favorites(): return {}
     def toggle_favorite(p, r): return False
     def is_favorite(p): return False
+
 from trip_engine import (
     get_capsule_recommendations, generate_all_playbook_combinations,
     load_saved_trips, save_trip, delete_saved_trip
 )
+
 # Import transition engine with resilient fallback
 try:
     from transition_engine import evaluate_scenario_transition
@@ -112,6 +115,7 @@ try:
 except ImportError:
     HAS_GEOLOCATION = False
 
+
 def resolve_client_timezone():
     """
     Detects user device/phone IANA timezone via browser JavaScript.
@@ -131,10 +135,12 @@ def resolve_client_timezone():
         pass
     return ZoneInfo(fallback_tz)
 
+
 def get_local_now(tz=None):
     if tz is None:
         tz = resolve_client_timezone()
     return datetime.datetime.now(tz)
+
 
 def deduplicate_catalog(df):
     """
@@ -150,6 +156,7 @@ def deduplicate_catalog(df):
     for c in subset:
         df_clean[c] = df_clean[c].astype(str).str.strip()
     return df_clean.drop_duplicates(subset=subset, keep='first')
+
 
 # ---------------------------------------------------------
 # PAGE SETUP & CSS INJECTION
@@ -377,7 +384,7 @@ with tab_briefing:
         elif rotation_mode == "🧪 Layering & Mixology Only":
             candidate_df = candidate_df[candidate_df["Pairing Type"] != "Standalone Solo Wear"]
 
-        # 3. Filter by Operational Scenario Badge (fallback stays locked to season-filtered candidate_df)
+        # 3. Filter by Operational Scenario Badge
         scen_col = candidate_df.get("Eligible Scenarios", pd.Series([], dtype=str))
         scenario_filtered_df = candidate_df[scen_col.str.contains(target_badge, case=False, na=False)]
 
@@ -430,7 +437,6 @@ with tab_briefing:
             scent_notes = active_lock["scent_notes"]
             projection = active_lock.get("projection", scen_meta["cap"])
             
-            # Check if palette was locked independently
             is_palette_locked = active_lock.get("palette_locked", False)
             if is_palette_locked:
                 current_opt_idx = active_lock.get("palette_idx", 0)
@@ -445,7 +451,6 @@ with tab_briefing:
             total_seed = today_num + wx_seed + badge_seed + st.session_state.reroll_counter
             random.seed(total_seed)
             
-            # Deterministic index for active seed + reroll counter; does not flip upon lock
             daily_idx = random.randint(0, len(scenario_filtered_df) - 1)
             daily_choice = scenario_filtered_df.iloc[daily_idx]
             
@@ -513,14 +518,12 @@ with tab_briefing:
             prev_fit = None
             prev_scenario = None
 
-            # 1. Check if any other scenario is currently locked for today
             for sc_badge, lock_data in st.session_state.locked_fits.items():
                 if sc_badge != target_badge and lock_data.get("date") == today_str:
                     prev_fit = lock_data
                     prev_scenario = sc_badge
                     break
 
-            # 2. Check wear history for earlier wears today if not in active locks
             if not prev_fit and st.session_state.wear_history:
                 today_wears = [h for h in st.session_state.wear_history if h.get("date") == today_str and h.get("scenario") != target_badge]
                 if today_wears:
@@ -547,7 +550,7 @@ with tab_briefing:
 
             lock_status_html = f'<span class="locked-badge">🔒 LOCKED FOR TODAY ({target_badge}) • {active_lock.get("locked_time", "")}</span>' if is_locked_today else ''
             
-            # Primary Recipe Card (0-indent margin flush)
+            # Primary Recipe Card
             st.markdown(
                 f"""<div class="metric-card">
 <div style="margin-bottom: 6px;">
@@ -573,7 +576,7 @@ with tab_briefing:
                 unsafe_allow_html=True,
             )
             
-            # Action Row: Lock & Log Wear, Favorite, and Roll Alternative
+            # Action Row
             act_col1, act_col2, act_col3 = st.columns([1.2, 1, 1.2])
             with act_col1:
                 if is_locked_today:
@@ -600,7 +603,6 @@ with tab_briefing:
                         st.session_state.locked_fits[target_badge] = fit_info
                         save_locked_fit(target_badge, fit_info)
 
-                        # Initial wear log
                         wear_payload = {
                             "date": today_str,
                             "scenario": target_badge,
@@ -643,7 +645,7 @@ with tab_briefing:
                 else:
                     st.caption(f"🔒 Locked at {active_lock.get('locked_time', 'Today')}")
 
-            # Recent Wears Strip (Last 3 days)
+            # Recent Wears Strip
             if st.session_state.wear_history:
                 recent_summary = []
                 for h in reversed(st.session_state.wear_history[-4:]):
@@ -718,7 +720,6 @@ with tab_briefing:
                             save_locked_fit(target_badge, active_lock)
                             st.session_state.locked_fits[target_badge] = active_lock
 
-                            # Update wear history entry with final locked palette
                             wear_payload = {
                                 "date": today_str,
                                 "scenario": target_badge,
@@ -838,7 +839,7 @@ with tab_briefing:
                 if scen_pool.empty:
                     scen_pool = pool
 
-                # 4. Weather hazard adjustments (rain/humidity & wind chill)
+                # 4. Weather hazard adjustments
                 if day_wx["rain_chance"] >= 40:
                     damp_m = scen_pool["Scent Profile & Notes Breakdown"].str.contains(
                         "sage|vetiver|leatherwood|ambroxan|oak|birch|ginger|cedar|pepper", case=False, na=False
@@ -965,7 +966,6 @@ with tab_explorer:
 
     only_favs = st.checkbox("⭐ Show Favorites Only", value=False)
 
-    # 7 Canonical Seasonal Options
     CANONICAL_SEASONS = [
         "Deep Winter (< 45°F)",
         "Pre-Spring (Transitional 45°F – 58°F)",
@@ -990,7 +990,6 @@ with tab_explorer:
         
     filtered_df = matrix_df.copy()
 
-    # 1. Filter by Canonical 7 Seasons (Smart Substring / Universal Matching)
     if chosen_seasons and "Season_Sheet" in filtered_df.columns:
         kw_map = {
             "Deep Winter": ["deep winter", "winter"],
@@ -1016,10 +1015,8 @@ with tab_explorer:
             mask = mask | filtered_df["Season_Sheet"].str.contains("all-season|universal", case=False, na=False)
         filtered_df = filtered_df[mask]
 
-    # 2. Always Deduplicate in-memory across the active search slice
     filtered_df = deduplicate_catalog(filtered_df)
 
-    # 3. Apply Favorites, Mode, Scenario, and Primer Filters
     if only_favs:
         fav_names = list(st.session_state.favorites.keys())
         filtered_df = filtered_df[filtered_df["Custom Profile Name"].isin(fav_names)]
@@ -1056,18 +1053,16 @@ with tab_directory:
         st.info("Type a note or fragrance name above to query matching profiles.")
 
 # ---------------------------------------------------------
-# TAB 4: 🧳 TRIP CAPSULE PLANNER (DYNAMIC SHUFFLE & PERMUTATIONS)
+# TAB 4: 🧳 TRIP CAPSULE PLANNER
 # ---------------------------------------------------------
 with tab_planner:
     st.header("🧳 Trip Capsule Planner")
     st.caption("Custom capsule builder, slot-level shuffling, full tactical playbook, and trip save management.")
     
-    # Initialize slot shuffle offsets & saved trips
     if "trip_offsets" not in st.session_state:
         st.session_state.trip_offsets = {"base_1": 0, "base_2": 1, "col_1": 0, "col_2": 0, "col_3": 0, "col_4": 0}
     saved_trips_data = load_saved_trips()
     
-    # Sub-section: Load Saved Trip
     if saved_trips_data:
         with st.expander("📂 View / Load Saved Trip Capsules", expanded=False):
             trip_choice = st.selectbox("Select Saved Itinerary", list(saved_trips_data.keys()))
@@ -1153,7 +1148,6 @@ with tab_planner:
     base_2 = capsule["base_2"]
     active_bases = [base_1] + ([base_2] if base_2 else [])
     
-    # Base Creams Presentation with Shuffle
     st.markdown(f"""<div class="capsule-card">
 <span class="badge-tag">FOUNDATION ANCHOR #1</span>
 <h3 style="color: #58A6FF; margin: 4px 0; font-size: 18px;">{base_1['name']}</h3>
@@ -1173,7 +1167,6 @@ with tab_planner:
             st.session_state.trip_offsets["base_2"] += 1
             st.rerun()
 
-    # Colognes Presentation with Individual Slot Shuffle
     colognes = [capsule["col_1"], capsule["col_2"], capsule["col_3"], capsule["col_4"]]
     st.write(f"**Curated {len(colognes)}-Bottle Roster:**")
     
@@ -1198,7 +1191,6 @@ with tab_planner:
     playbook_df = generate_all_playbook_combinations(active_bases, colognes, target_badges, matrix_df)
     st.dataframe(playbook_df, use_container_width=True, hide_index=True)
     
-    # Sub-section: Save Trip Capsule
     st.markdown("---")
     st.subheader("4. 💾 Save This Capsule Itinerary")
     save_col1, save_col2 = st.columns([3, 1])
