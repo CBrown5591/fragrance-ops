@@ -287,14 +287,39 @@ with tab_briefing:
     active_lock = st.session_state.locked_fits.get(target_badge)
     is_locked_today = active_lock is not None and active_lock.get("date") == today_str
     
+    # ---------------------------------------------------------
+    # WEATHER FACTORING & SCENT FILTERING ENGINE
+    # ---------------------------------------------------------
     candidate_df = matrix_df.copy()
+
+    # 1. Lock candidate pool to the active temperature band
+    if "Season_Sheet" in candidate_df.columns:
+        band_lower = active_band.lower()
+        if "deep winter" in band_lower:
+            season_kw = "winter|all-season|universal"
+        elif "pre-spring" in band_lower or "crisp fall" in band_lower:
+            season_kw = "pre-spring|crisp fall|fall|all-season|universal"
+        elif "early fall" in band_lower or "spring" in band_lower:
+            season_kw = "early fall|spring|all-season|universal"
+        else:
+            season_kw = "summer|all-season|universal"
+
+        season_mask = candidate_df["Season_Sheet"].astype(str).str.contains(
+            season_kw, case=False, na=False
+        )
+        if season_mask.any():
+            candidate_df = candidate_df[season_mask]
+
+    # 2. Filter by Wardrobe Deployment Mode
     if rotation_mode == "🎯 Standalone Solo Only":
         candidate_df = candidate_df[candidate_df["Pairing Type"] == "Standalone Solo Wear"]
     elif rotation_mode == "🧪 Layering & Mixology Only":
         candidate_df = candidate_df[candidate_df["Pairing Type"] != "Standalone Solo Wear"]
-    
+
+    # 3. Filter by Operational Scenario Badge (fallback stays locked to season-filtered candidate_df)
     scen_col = candidate_df.get("Eligible Scenarios", pd.Series([], dtype=str))
     scenario_filtered_df = candidate_df[scen_col.str.contains(target_badge, case=False, na=False)]
+
     if scenario_filtered_df.empty:
         scenario_filtered_df = candidate_df
         
