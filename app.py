@@ -5,6 +5,7 @@ import pandas as pd
 from PIL import Image
 import base64
 import io
+import re
 
 # Import modular components
 from config import (
@@ -1098,20 +1099,90 @@ with tab_lab:
     elif tax_df.empty:
         st.info("Syncing `Note_Taxonomy_DB` from Google Sheets... Click **🔄 Sync with Google Drive Now** in the sidebar if empty.")
     else:
-        # Build unified roster of selectable bottles & creams
+        # Build deduplicated, canonical roster of selectable bottles & creams
+        CANONICAL_ROSTER_MAP = {
+            "alt a": "Alt. A",
+            "alt. a": "Alt. A",
+            "alt blue fate": "Alt. Blue Fate",
+            "alt. blue fate": "Alt. Blue Fate",
+            "alt identity": "Alt. Identity",
+            "alt. identity": "Alt. Identity",
+            "alt pristine": "Alt. Pristine",
+            "alt. pristine": "Alt. Pristine",
+            "alt reality": "Alt. Reality",
+            "alt. reality": "Alt. Reality",
+            "alt splish": "Alt. Splish / D&G Light Blue",
+            "alt. splish": "Alt. Splish / D&G Light Blue",
+            "eyes of blue": "B&BW Eyes of Blue",
+            "b&bw eyes of blue": "B&BW Eyes of Blue",
+            "my signature": "B&BW My Signature",
+            "b&bw my signature": "B&BW My Signature",
+            "beyond savvy": "B&BW Beyond Savvy",
+            "b&bw beyond savvy": "B&BW Beyond Savvy",
+            "freshwater": "B&BW Freshwater (Body Cream)",
+            "freshwater cream": "B&BW Freshwater (Body Cream)",
+            "freshwater cologne": "B&BW Freshwater (Cologne)",
+            "b&bw freshwater cologne": "B&BW Freshwater (Cologne)",
+            "graphite": "B&BW Graphite (Body Cream)",
+            "graphite cream": "B&BW Graphite (Body Cream)",
+            "mahogany teakwood": "B&BW Mahogany Teakwood (Body Cream)",
+            "mahogany teakwood cream": "B&BW Mahogany Teakwood (Body Cream)",
+            "noir": "B&BW Noir (Body Cream)",
+            "noir cream": "B&BW Noir (Body Cream)",
+            "noir cologne": "B&BW Noir (Cologne)",
+            "b&bw noir": "B&BW Noir (Cologne)",
+            "ocean": "B&BW Ocean (Body Cream)",
+            "ocean cream": "B&BW Ocean (Body Cream)",
+            "ocean cologne": "B&BW Ocean (Cologne)",
+            "b&bw ocean cologne": "B&BW Ocean (Cologne)",
+            "vanilla noir": "B&BW Vanilla Noir (Body Cream)",
+            "vanilla noir cream": "B&BW Vanilla Noir (Body Cream)",
+            "vanilla noir cologne": "B&BW Vanilla Noir (Cologne)",
+            "b&bw vanilla noir cologne": "B&BW Vanilla Noir (Cologne)",
+            "whiskey reserve": "B&BW Whiskey Reserve (Body Cream)",
+            "whiskey reserve cream": "B&BW Whiskey Reserve (Body Cream)",
+            "whiskey reserve cologne": "B&BW Whiskey Reserve (Cologne)",
+            "b&bw whiskey reserve cologne": "B&BW Whiskey Reserve (Cologne)",
+            "hok immensity": "HOK Immensity",
+            "house of kelam immensity": "HOK Immensity",
+            "hok nomade ember": "HOK Nomade Ember",
+            "house of kelam nomade ember": "HOK Nomade Ember",
+            "hok oud noir": "HOK Oud Noir / Alt. Agar Gold",
+            "hok sundrenched": "HOK Sundrenched",
+        }
+
+        def _canonical_item(raw_name: str) -> str:
+            s = str(raw_name).strip()
+            if not s or s.lower() in ("nan", "none", "none (unscented canvas)"):
+                return ""
+            if s.endswith("(Body Cream)") or s.endswith("(Cologne)") or s.endswith("(Standard EDT/EDP)"):
+                return s
+            no_paren = re.sub(r"\s*\([^)]*\)", "", s).strip()
+            key = re.sub(r"\s+", " ", no_paren).lower()
+            return CANONICAL_ROSTER_MAP.get(key, no_paren)
+
         roster_items = set()
         if not dir_df.empty and "Fragrance Name" in dir_df.columns:
-            roster_items.update(dir_df["Fragrance Name"].dropna().astype(str).str.strip().tolist())
+            for item in dir_df["Fragrance Name"].dropna():
+                c_item = _canonical_item(item)
+                if c_item:
+                    roster_items.add(c_item)
         if "Base Layer" in matrix_df.columns:
-            for b in matrix_df["Base Layer"].dropna().astype(str).str.strip().unique():
-                if b and "none" not in b.lower() and "/" not in b and " or " not in b.lower():
-                    roster_items.add(b)
+            for b in matrix_df["Base Layer"].dropna().unique():
+                b_str = str(b).strip()
+                if b_str and "/" not in b_str and " or " not in b_str.lower():
+                    c_item = _canonical_item(b_str)
+                    if c_item:
+                        roster_items.add(c_item)
         if "Top Layer" in matrix_df.columns:
-            for t in matrix_df["Top Layer"].dropna().astype(str).str.strip().unique():
-                if t and "/" not in t and " or " not in t.lower():
-                    roster_items.add(t)
+            for t in matrix_df["Top Layer"].dropna().unique():
+                t_str = str(t).strip()
+                if t_str and "/" not in t_str and " or " not in t_str.lower():
+                    c_item = _canonical_item(t_str)
+                    if c_item:
+                        roster_items.add(c_item)
 
-        all_items = sorted([x for x in roster_items if x and x.lower() != "nan"])
+        all_items = sorted(roster_items)
 
         col_l1, col_l2, col_l3 = st.columns([2, 2, 1.5])
         with col_l1:
