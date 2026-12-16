@@ -659,8 +659,9 @@ def is_favorite(profile_name):
 # ---------------------------------------------------------
 # NOTE TAXONOMY & DIRECTORY LOADERS + SPREADSHEET HANDLE
 # ---------------------------------------------------------
+@st.cache_resource
 def get_spreadsheet_handle():
-  """Returns an authenticated gspread Spreadsheet object for Fragrance Matrix, or None."""
+  """Caches a single gspread Spreadsheet handle across the session."""
   if "gcp_service_account" not in st.secrets:
     return None
   try:
@@ -674,9 +675,9 @@ def get_spreadsheet_handle():
     return None
 
 
-@st.cache_data(ttl=600)
+@st.cache_data(ttl=3600, show_spinner=False)
 def fetch_note_taxonomy():
-  """Loads the 116-row Note_Taxonomy_DB reference tab from Fragrance Matrix."""
+  """Loads the 116-row Note_Taxonomy_DB reference tab once per hour."""
   spreadsheet = get_spreadsheet_handle()
   if spreadsheet is None:
     return pd.DataFrame()
@@ -688,9 +689,9 @@ def fetch_note_taxonomy():
     return pd.DataFrame()
 
 
-@st.cache_data(ttl=600)
+@st.cache_data(ttl=3600, show_spinner=False)
 def fetch_directory_table():
-  """Loads the Directory tab from Fragrance Matrix for bottle-to-note DNA mapping."""
+  """Loads the Directory tab once per hour."""
   spreadsheet = get_spreadsheet_handle()
   if spreadsheet is None:
     return pd.DataFrame()
