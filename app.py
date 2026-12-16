@@ -73,7 +73,8 @@ try:
         fetch_matrix_from_drive, load_locked_fits,
         save_locked_fit, delete_locked_fit,
         load_wear_history, log_wear, get_recent_wears,
-        load_favorites, toggle_favorite, is_favorite
+        load_favorites, toggle_favorite, is_favorite,
+        fetch_note_taxonomy, fetch_directory_table, get_spreadsheet_handle
     )
 except ImportError:
     from data_layer import (
@@ -84,6 +85,18 @@ except ImportError:
     def load_favorites(): return {}
     def toggle_favorite(p, r): return False
     def is_favorite(p): return False
+    def fetch_note_taxonomy(): return pd.DataFrame()
+    def fetch_directory_table(): return pd.DataFrame()
+    def get_spreadsheet_handle(): return None
+
+try:
+    from note_engine import (
+        evaluate_pairing, save_custom_blend,
+        load_custom_blends, find_missing_dna_gaps
+    )
+    HAS_NOTE_ENGINE = True
+except ImportError:
+    HAS_NOTE_ENGINE = False
 
 from trip_engine import (
     get_capsule_recommendations, generate_all_playbook_combinations,
@@ -264,13 +277,16 @@ with st.sidebar:
 
 # Load Master Matrix
 matrix_df, sartorial_registry = fetch_matrix_from_drive()
+tax_df = fetch_note_taxonomy()
+dir_df = fetch_directory_table()
 
 # ---------------------------------------------------------
 # MAIN APP TABS
 # ---------------------------------------------------------
-tab_briefing, tab_explorer, tab_directory, tab_planner = st.tabs([
+tab_briefing, tab_explorer, tab_lab, tab_directory, tab_planner = st.tabs([
     "👔 Daily Brief",
     "🔍 Explorer",
+    "🧪 Mixology Lab",
     "📖 Directory",
     "🧳 Trip Planner"
 ])
@@ -375,6 +391,15 @@ with tab_briefing:
             season_mask = candidate_df["Season_Sheet"].astype(str).str.contains(
                 season_kw, case=False, na=False
             )
+            if "Eligible Seasons" in candidate_df.columns:
+                custom_season_mask = (
+                    candidate_df["Season_Sheet"].astype(str).str.lower() == "custom_blends"
+                ) & (
+                    candidate_df["Eligible Seasons"].astype(str).str.contains(
+                        season_kw, case=False, na=False
+                    )
+                )
+                season_mask = season_mask | custom_season_mask
             if season_mask.any():
                 candidate_df = candidate_df[season_mask]
 
@@ -1036,6 +1061,157 @@ with tab_explorer:
             
     disp_cols = [c for c in ['Custom Profile Name', 'Pairing Type', 'Base Layer', 'Top Layer', 'Eligible Scenarios', 'Projection Strength', 'Scent Profile & Notes Breakdown'] if c in filtered_df.columns]
     st.dataframe(filtered_df[disp_cols], use_container_width=True, hide_index=True)
+
+
+# ---------------------------------------------------------
+# TAB 3: OLFACTORY MIXOLOGY LAB (NOTE_TAXONOMY_DB ENGINE)
+# ---------------------------------------------------------
+with tab_lab:
+    st.header("🧪 Olfactory Mixology Lab")
+    st.caption("Test custom combinations against your 116-note taxonomy, auto-route scenarios & seasons, and save winning blends.")
+
+    if not HAS_NOTE_ENGINE:
+        st.warning("Add `note_engine.py` to your repository to unlock live olfactory scoring and custom blend saving.")
+    elif tax_df.empty:
+        st.info("Syncing `Note_Taxonomy_DB` from Google Sheets... Click **🔄 Sync with Google Drive Now** in the sidebar if empty.")
+    else:
+        # Build unified roster of selectable bottles & creams
+        roster_items = set()
+        if not dir_df.empty and "Fragrance Name" in dir_df.columns:
+            roster_items.update(dir_df["Fragrance Name"].dropna().astype(str).str.strip().tolist())
+        if "Base Layer" in matrix_df.columns:
+            for b in matrix_df["Base Layer"].dropna().astype(str).str.strip().unique():
+                if b and "none" not in b.lower() and "/" not in b and " or " not in b.lower():
+                    roster_items.add(b)
+        if "Top Layer" in matrix_df.columns:
+            for t in matrix_df["Top Layer"].dropna().astype(str).str.strip().unique():
+                if t and "/" not in t and " or " not in t.lower():
+                    roster_items.add(t)
+
+        all_items = sorted([x for x in roster_items if x and x.lower() != "nan"])
+
+        col_l1, col_l2, col_l3 = st.columns([2, 2, 1.5])
+        with col_l1:
+            base_choice = st.selectbox(
+                "1st Layer (Base Cream or Cologne 1)",
+                all_items,
+                index=0,
+                key="lab_base_choice",
+            )
+        with col_l2:
+            top_choice = st.selectbox(
+                "2nd Layer (Top Cologne)",
+                all_items,
+                index=min(1, len(all_items) - 1),
+                key="lab_top_choice",
+            )
+        with col_l3:
+            season_choices = [
+                "Summer (High Heat 75°F – 95°F+)",
+                "Spring (Warming 55°F – 70°F)",
+                "Early Fall (Transitional 58°F – 72°F)",
+                "Fall (Crisp 45°F – 60°F)",
+                "Pre-Spring (Transitional 45°F – 58°F)",
+                "Winter (Deep Cold < 45°F)",
+            ]
+            default_s_idx = next(
+                (i for i, s in enumerate(season_choices) if s.split("(")[0].strip().lower() in active_band.lower()),
+                2,
+            )
+            test_season = st.selectbox(
+                "Target Weather Band",
+                season_choices,
+                index=default_s_idx,
+                key="lab_target_season",
+            )
+
+        result = evaluate_pairing(base_choice, top_choice, dir_df, tax_df, active_season=test_season)
+
+        # Telemetry & Score Cards
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Harmony Score", f"{result['score']} / 100", result["verdict"])
+        m2.metric("Projected Sillage", result["projection"])
+        m3.metric("Auto-Routed Scenarios", ", ".join(result["eligible_scenarios"]))
+
+        st.markdown(f"""<div class="metric-card" style="padding: 14px 16px; margin-top: 8px;">
+<div style="margin-bottom: 6px;">
+    <span class="badge-tag">{result['verdict'].upper()}</span>
+    <span class="badge-scenario">🎯 {', '.join(result['eligible_scenarios'])}</span>
+</div>
+<h3 style="color: #58A6FF; margin: 4px 0 8px 0;">{result['suggested_name']}</h3>
+<div style="font-size: 13.5px; color: #E6EDF3; margin-bottom: 6px;">
+    <strong>Application Protocol:</strong> {result['protocol']}
+</div>
+<div style="font-size: 12.5px; color: #8B949E;">
+    <strong>Routed Seasons:</strong> {' • '.join(result['eligible_seasons'])}
+</div>
+</div>""", unsafe_allow_html=True)
+
+        # Extracted Notes Comparison
+        n_col1, n_col2 = st.columns(2)
+        with n_col1:
+            st.caption(f"**Layer 1 Notes ({base_choice}):** {', '.join(result['notes_a']) or 'No direct DB notes mapped'}")
+        with n_col2:
+            st.caption(f"**Layer 2 Notes ({top_choice}):** {', '.join(result['notes_b']) or 'No direct DB notes mapped'}")
+
+        for s in result["synergies"]:
+            st.success(f"✓ {s}")
+        for w in result["warnings"]:
+            st.warning(f"⚠ {w}")
+        for c in result["clashes"]:
+            st.error(f"✕ {c}")
+
+        # Save Winning Blend Form
+        with st.form("save_custom_blend_form"):
+            st.subheader("💾 Save Winning Blend to Fragrance Matrix")
+            c_name = st.text_input("Custom Profile Name", value=result["suggested_name"])
+            f_col1, f_col2 = st.columns(2)
+            with f_col1:
+                c_scen = st.multiselect(
+                    "Eligible Scenarios",
+                    ["WP", "EC", "DN", "LO", "NL"],
+                    default=result["eligible_scenarios"],
+                )
+            with f_col2:
+                c_seasons = st.multiselect(
+                    "Eligible Seasonal Brackets",
+                    season_choices,
+                    default=result["eligible_seasons"],
+                )
+            c_notes = st.text_area("Scent Profile & Notes Breakdown", value=result["breakdown"])
+
+            if st.form_submit_button("💾 Save Blend to Matrix", use_container_width=True):
+                pairing_type = "Body Cream Layer" if "cream" in base_choice.lower() else "Cologne Mixology"
+                payload = {
+                    "Pairing Type": pairing_type,
+                    "Base Layer": base_choice,
+                    "Particle Primer Compatible": result["primer_compatible"],
+                    "Top Layer": top_choice,
+                    "Custom Profile Name": c_name.strip() or result["suggested_name"],
+                    "Eligible Scenarios": ", ".join(c_scen) if c_scen else "EC",
+                    "Projection Strength": result["projection"],
+                    "Scent Profile & Notes Breakdown": c_notes.strip(),
+                    "Eligible Seasons": ", ".join(c_seasons) if c_seasons else test_season,
+                    "Harmony Score": result["score"],
+                }
+                spreadsheet_handle = get_spreadsheet_handle()
+                ok, msg = save_custom_blend(payload, spreadsheet=spreadsheet_handle)
+                if ok:
+                    st.success(msg)
+                    st.cache_data.clear()
+
+        # Saved Custom Blends Viewer
+        saved_blends_df = load_custom_blends(spreadsheet=get_spreadsheet_handle())
+        if not saved_blends_df.empty:
+            with st.expander(f"📚 Saved Custom Blends ({len(saved_blends_df)})", expanded=False):
+                st.dataframe(saved_blends_df, use_container_width=True, hide_index=True)
+
+        # Wishlist / Missing DNA Gap Finder
+        with st.expander("🧬 Top Wishlist / Missing DNA Recommendations", expanded=False):
+            st.caption("Unowned notes in Note_Taxonomy_DB ranked by how many bottles in your current collection they bridge with:")
+            gaps = find_missing_dna_gaps(tax_df, top_n=8)
+            if gaps:
+                st.dataframe(pd.DataFrame(gaps), use_container_width=True, hide_index=True)
 
 # ---------------------------------------------------------
 # TAB 3: STANDALONE DIRECTORY
