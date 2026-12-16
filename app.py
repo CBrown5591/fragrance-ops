@@ -1200,8 +1200,12 @@ with tab_lab:
                     st.success(msg)
                     st.cache_data.clear()
 
+        @st.cache_data(ttl=600, show_spinner=False)
+        def get_cached_custom_blends():
+            return load_custom_blends(spreadsheet=get_spreadsheet_handle())
+
         # Saved Custom Blends Viewer
-        saved_blends_df = load_custom_blends(spreadsheet=get_spreadsheet_handle())
+        saved_blends_df = get_cached_custom_blends()
         if not saved_blends_df.empty:
             with st.expander(f"📚 Saved Custom Blends ({len(saved_blends_df)})", expanded=False):
                 st.dataframe(saved_blends_df, use_container_width=True, hide_index=True)
@@ -1209,7 +1213,10 @@ with tab_lab:
         # Wishlist / Missing DNA Gap Finder
         with st.expander("🧬 Top Wishlist / Missing DNA Recommendations", expanded=False):
             st.caption("Unowned notes in Note_Taxonomy_DB ranked by how many bottles in your current collection they bridge with:")
-            gaps = find_missing_dna_gaps(tax_df, top_n=8)
+            @st.cache_data(ttl=3600, show_spinner=False)
+            def get_cached_missing_dna(_df):
+                return find_missing_dna_gaps(_df, top_n=8)
+            gaps = get_cached_missing_dna(tax_df)
             if gaps:
                 st.dataframe(pd.DataFrame(gaps), use_container_width=True, hide_index=True)
 
