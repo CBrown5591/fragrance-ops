@@ -70,23 +70,27 @@ except ImportError:
 
 try:
     from data_layer import (
-        fetch_matrix_from_drive, load_locked_fits,
+        fetch_all_workspace_data, fetch_matrix_from_drive, load_locked_fits,
         save_locked_fit, delete_locked_fit,
         load_wear_history, log_wear, get_recent_wears,
         load_favorites, toggle_favorite, is_favorite,
-        fetch_note_taxonomy, fetch_directory_table, get_spreadsheet_handle
+        fetch_note_taxonomy, fetch_directory_table, fetch_custom_blends_table,
+        get_spreadsheet_handle
     )
+    HAS_BATCH_LOADER = True
 except ImportError:
     from data_layer import (
         fetch_matrix_from_drive, load_locked_fits,
         save_locked_fit, delete_locked_fit,
         load_wear_history, log_wear, get_recent_wears
     )
+    HAS_BATCH_LOADER = False
     def load_favorites(): return {}
     def toggle_favorite(p, r): return False
     def is_favorite(p): return False
     def fetch_note_taxonomy(): return pd.DataFrame()
     def fetch_directory_table(): return pd.DataFrame()
+    def fetch_custom_blends_table(): return pd.DataFrame()
     def get_spreadsheet_handle(): return None
 
 try:
@@ -275,10 +279,14 @@ with st.sidebar:
         st.cache_data.clear()
         st.success("Cache refreshed from Google Drive!")
 
-# Load Master Matrix
-matrix_df, sartorial_registry = fetch_matrix_from_drive()
-tax_df = fetch_note_taxonomy()
-dir_df = fetch_directory_table()
+# Load Master Matrix, Taxonomy, Directory, and Custom Blends in ONE batch call
+if HAS_BATCH_LOADER:
+    matrix_df, sartorial_registry, tax_df, dir_df, custom_blends_df = fetch_all_workspace_data()
+else:
+    matrix_df, sartorial_registry = fetch_matrix_from_drive()
+    tax_df = fetch_note_taxonomy()
+    dir_df = fetch_directory_table()
+    custom_blends_df = fetch_custom_blends_table()
 
 # ---------------------------------------------------------
 # MAIN APP TABS
@@ -1125,7 +1133,11 @@ with tab_lab:
                 key="lab_target_season",
             )
 
-        result = evaluate_pairing(base_choice, top_choice, dir_df, tax_df, active_season=test_season)
+        @st.cache_data(ttl=3600, show_spinner=False)
+        def _cached_eval(b, t, s, _dir, _tax):
+            return evaluate_pairing(b, t, _dir, _tax, active_season=s)
+
+        result = _cached_eval(base_choice, top_choice, test_season, dir_df, tax_df)
 
         # Telemetry & Score Cards
         m1, m2, m3 = st.columns(3)
@@ -1200,12 +1212,8 @@ with tab_lab:
                     st.success(msg)
                     st.cache_data.clear()
 
-        @st.cache_data(ttl=600, show_spinner=False)
-        def get_cached_custom_blends():
-            return load_custom_blends(spreadsheet=get_spreadsheet_handle())
-
-        # Saved Custom Blends Viewer
-        saved_blends_df = get_cached_custom_blends()
+        # Saved Custom Blends Viewer (uses batch-loaded sheet data + local JSON cache with zero extra API calls)
+        saved_blends_df = custom_blends_df if not custom_blends_df.empty else load_custom_blends(spreadsheet=None)
         if not saved_blends_df.empty:
             with st.expander(f"📚 Saved Custom Blends ({len(saved_blends_df)})", expanded=False):
                 st.dataframe(saved_blends_df, use_container_width=True, hide_index=True)
