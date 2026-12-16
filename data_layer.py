@@ -487,7 +487,11 @@ def fetch_matrix_from_drive():
             if base and top:
               drive_sartorial[f"{base} + {top}"] = opts
 
-      if any(term in ws_title_lower for term in NON_PAIRING_SHEETS):
+      if (
+          "note_taxonomy" in ws_title_lower
+          or "taxonomy" in ws_title_lower
+          or any(term in ws_title_lower for term in NON_PAIRING_SHEETS)
+      ):
         continue
 
       records = ws.get_all_records()
@@ -650,3 +654,49 @@ def toggle_favorite(profile_name, recipe_payload):
 def is_favorite(profile_name):
   favs = load_favorites()
   return profile_name in favs
+
+
+# ---------------------------------------------------------
+# NOTE TAXONOMY & DIRECTORY LOADERS + SPREADSHEET HANDLE
+# ---------------------------------------------------------
+def get_spreadsheet_handle():
+  """Returns an authenticated gspread Spreadsheet object for Fragrance Matrix, or None."""
+  if "gcp_service_account" not in st.secrets:
+    return None
+  try:
+    creds = Credentials.from_service_account_info(
+        st.secrets["gcp_service_account"], scopes=SCOPE
+    )
+    client = gspread.authorize(creds)
+    sheet_name = st.secrets.get("spreadsheet_name", "Fragrance Matrix")
+    return client.open(sheet_name)
+  except Exception:
+    return None
+
+
+@st.cache_data(ttl=600)
+def fetch_note_taxonomy():
+  """Loads the 116-row Note_Taxonomy_DB reference tab from Fragrance Matrix."""
+  spreadsheet = get_spreadsheet_handle()
+  if spreadsheet is None:
+    return pd.DataFrame()
+  try:
+    ws = spreadsheet.worksheet("Note_Taxonomy_DB")
+    records = ws.get_all_records()
+    return pd.DataFrame(records) if records else pd.DataFrame()
+  except Exception:
+    return pd.DataFrame()
+
+
+@st.cache_data(ttl=600)
+def fetch_directory_table():
+  """Loads the Directory tab from Fragrance Matrix for bottle-to-note DNA mapping."""
+  spreadsheet = get_spreadsheet_handle()
+  if spreadsheet is None:
+    return pd.DataFrame()
+  try:
+    ws = spreadsheet.worksheet("Directory")
+    records = ws.get_all_records()
+    return pd.DataFrame(records) if records else pd.DataFrame()
+  except Exception:
+    return pd.DataFrame()
