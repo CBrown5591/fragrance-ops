@@ -135,10 +135,12 @@ except ImportError:
 
 def resolve_client_timezone():
     """
-    Detects user device/phone IANA timezone via browser JavaScript.
-    Defaults to America/New_York (US Eastern) if headless or uninitialized.
+    Detects user device/phone IANA timezone once per session and caches it in
+    st.session_state so subsequent tab switches never wait on JS iframe round-trips.
     """
     fallback_tz = "America/New_York"
+    if "cached_device_tz" in st.session_state and st.session_state.cached_device_tz:
+        return ZoneInfo(st.session_state.cached_device_tz)
     if not HAS_GEOLOCATION:
         return ZoneInfo(fallback_tz)
     try:
@@ -147,7 +149,9 @@ def resolve_client_timezone():
             key="device_tz_eval"
         )
         if device_tz_str and isinstance(device_tz_str, str):
-            return ZoneInfo(device_tz_str.strip())
+            tz_clean = device_tz_str.strip()
+            st.session_state.cached_device_tz = tz_clean
+            return ZoneInfo(tz_clean)
     except Exception:
         pass
     return ZoneInfo(fallback_tz)
@@ -219,13 +223,24 @@ with st.sidebar:
     
     if loc_mode == "📱 Phone GPS (Live)":
         if HAS_GEOLOCATION:
-            device_loc = get_geolocation()
-            if device_loc and "coords" in device_loc:
-                current_lat = device_loc["coords"]["latitude"]
-                current_lon = device_loc["coords"]["longitude"]
+            if "cached_gps_coords" not in st.session_state:
+                st.session_state.cached_gps_coords = None
+            if st.session_state.cached_gps_coords is None:
+                device_loc = get_geolocation()
+                if device_loc and "coords" in device_loc:
+                    st.session_state.cached_gps_coords = {
+                        "lat": device_loc["coords"]["latitude"],
+                        "lon": device_loc["coords"]["longitude"],
+                    }
+            if st.session_state.cached_gps_coords is not None:
+                current_lat = st.session_state.cached_gps_coords["lat"]
+                current_lon = st.session_state.cached_gps_coords["lon"]
                 resolved_name = reverse_geocode_coords(current_lat, current_lon)
                 active_location_label = f"📱 {resolved_name}"
                 st.success(f"Locked to device GPS: **{resolved_name}**")
+                if st.button("📡 Refresh Phone GPS", use_container_width=True):
+                    st.session_state.cached_gps_coords = None
+                    st.rerun()
             else:
                 st.info("Tap **Allow** on your phone to lock GPS. Baseline: D.C.")
                 active_location_label = "Washington, D.C. (Default)"
