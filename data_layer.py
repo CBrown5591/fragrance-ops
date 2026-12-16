@@ -421,34 +421,91 @@ def clean_matrix_columns(df):
   return df
 
 
-@st.cache_data(
-    ttl=300, show_spinner="Syncing with Fragrance Matrix in Google Drive..."
-)
-def fetch_matrix_from_drive():
-  solo_df = pd.DataFrame(STANDALONE_MASTER)
+def _records_from_values(values):
+  """Converts a 2D list of cell values from values_batch_get into a list of dicts."""
+  if not values or len(values) < 2:
+    return []
+  raw_headers = [str(h).strip() for h in values[0]]
+  records = []
+  for row in values[1:]:
+    if not any(str(cell).strip() for cell in row):
+      continue
+    rec = {}
+    for idx, h in enumerate(raw_headers):
+      if not h:
+        continue
+      rec[h] = row[idx] if idx < len(row) else ""
+    records.append(rec)
+  return records
 
+
+@st.cache_resource
+def get_spreadsheet_handle():
+  """Caches a single gspread Spreadsheet handle across the session."""
   if "gcp_service_account" not in st.secrets:
-    return (
-        pd.concat([get_fallback_dataframe(), solo_df], ignore_index=True),
-        SARTORIAL_MAP,
-    )
-
+    return None
   try:
     creds = Credentials.from_service_account_info(
         st.secrets["gcp_service_account"], scopes=SCOPE
     )
     client = gspread.authorize(creds)
     sheet_name = st.secrets.get("spreadsheet_name", "Fragrance Matrix")
-    spreadsheet = client.open(sheet_name)
+    return client.open(sheet_name)
+  except Exception:
+    return None
+
+
+@st.cache_data(
+    ttl=1800, show_spinner="Syncing Fragrance Matrix (Batch Mode)..."
+)
+def fetch_all_workspace_data():
+  """
+  Downloads ALL worksheets from Fragrance Matrix in ONE single batch API call
+  (values_batch_get), eliminating 12+ sequential round-trips to Google Sheets.
+  """
+  solo_df = pd.DataFrame(STANDALONE_MASTER)
+  spreadsheet = get_spreadsheet_handle()
+  if spreadsheet is None:
+    return (
+        pd.concat([get_fallback_dataframe(), solo_df], ignore_index=True),
+        SARTORIAL_MAP,
+        pd.DataFrame(),
+        pd.DataFrame(),
+        pd.DataFrame(),
+    )
+
+  try:
+    worksheets = spreadsheet.worksheets()
+    sheet_titles = [ws.title for ws in worksheets]
+    # Single HTTP batch request for every tab in the workbook
+    batch_resp = spreadsheet.values_batch_get(ranges=sheet_titles)
+    value_ranges = batch_resp.get("valueRanges", [])
 
     all_dfs = []
     drive_sartorial = {}
-    for ws in spreadsheet.worksheets():
-      ws_title_lower = ws.title.strip().lower()
+    tax_df = pd.DataFrame()
+    dir_df = pd.DataFrame()
+    custom_df = pd.DataFrame()
+
+    for title, vr in zip(sheet_titles, value_ranges):
+      ws_title_lower = title.strip().lower()
+      records = _records_from_values(vr.get("values", []))
+      if not records:
+        continue
+
+      if "note_taxonomy" in ws_title_lower or "taxonomy" in ws_title_lower:
+        tax_df = pd.DataFrame(records)
+        continue
+
+      if ws_title_lower == "directory":
+        dir_df = pd.DataFrame(records)
+        continue
+
+      if ws_title_lower == "custom_blends":
+        custom_df = pd.DataFrame(records)
 
       if "sartorial" in ws_title_lower:
-        s_records = ws.get_all_records()
-        for r in s_records:
+        for r in records:
           p_name = str(
               r.get("Custom Scent Profile Name")
               or r.get("Custom Profile Name")
@@ -486,20 +543,15 @@ def fetch_matrix_from_drive():
               drive_sartorial[p_name] = opts
             if base and top:
               drive_sartorial[f"{base} + {top}"] = opts
-
-      if (
-          "note_taxonomy" in ws_title_lower
-          or "taxonomy" in ws_title_lower
-          or any(term in ws_title_lower for term in NON_PAIRING_SHEETS)
-      ):
         continue
 
-      records = ws.get_all_records()
-      if records:
-        w_df = pd.DataFrame(records)
-        w_df["Season_Sheet"] = ws.title
-        w_df = clean_matrix_columns(w_df)
-        all_dfs.append(w_df)
+      if any(term in ws_title_lower for term in NON_PAIRING_SHEETS):
+        continue
+
+      w_df = pd.DataFrame(records)
+      w_df["Season_Sheet"] = title
+      w_df = clean_matrix_columns(w_df)
+      all_dfs.append(w_df)
 
     full_sartorial = SARTORIAL_MAP.copy()
     full_sartorial.update(drive_sartorial)
@@ -513,18 +565,40 @@ def fetch_matrix_from_drive():
       ]
       master.fillna("", inplace=True)
       combined = pd.concat([master, solo_df], ignore_index=True)
-      return combined, full_sartorial
+    else:
+      combined = pd.concat([get_fallback_dataframe(), solo_df], ignore_index=True)
 
-    return (
-        pd.concat([get_fallback_dataframe(), solo_df], ignore_index=True),
-        full_sartorial,
-    )
+    return combined, full_sartorial, tax_df, dir_df, custom_df
+
   except Exception as e:
     st.sidebar.error(f"Google Drive Sync Notice: {e}")
     return (
         pd.concat([get_fallback_dataframe(), solo_df], ignore_index=True),
         SARTORIAL_MAP,
+        pd.DataFrame(),
+        pd.DataFrame(),
+        pd.DataFrame(),
     )
+
+
+def fetch_matrix_from_drive():
+  combined, full_sartorial, _, _, _ = fetch_all_workspace_data()
+  return combined, full_sartorial
+
+
+def fetch_note_taxonomy():
+  _, _, tax_df, _, _ = fetch_all_workspace_data()
+  return tax_df
+
+
+def fetch_directory_table():
+  _, _, _, dir_df, _ = fetch_all_workspace_data()
+  return dir_df
+
+
+def fetch_custom_blends_table():
+  _, _, _, _, custom_df = fetch_all_workspace_data()
+  return custom_df
 
 
 # ---------------------------------------------------------
@@ -654,50 +728,3 @@ def toggle_favorite(profile_name, recipe_payload):
 def is_favorite(profile_name):
   favs = load_favorites()
   return profile_name in favs
-
-
-# ---------------------------------------------------------
-# NOTE TAXONOMY & DIRECTORY LOADERS + SPREADSHEET HANDLE
-# ---------------------------------------------------------
-@st.cache_resource
-def get_spreadsheet_handle():
-  """Caches a single gspread Spreadsheet handle across the session."""
-  if "gcp_service_account" not in st.secrets:
-    return None
-  try:
-    creds = Credentials.from_service_account_info(
-        st.secrets["gcp_service_account"], scopes=SCOPE
-    )
-    client = gspread.authorize(creds)
-    sheet_name = st.secrets.get("spreadsheet_name", "Fragrance Matrix")
-    return client.open(sheet_name)
-  except Exception:
-    return None
-
-
-@st.cache_data(ttl=3600, show_spinner=False)
-def fetch_note_taxonomy():
-  """Loads the 116-row Note_Taxonomy_DB reference tab once per hour."""
-  spreadsheet = get_spreadsheet_handle()
-  if spreadsheet is None:
-    return pd.DataFrame()
-  try:
-    ws = spreadsheet.worksheet("Note_Taxonomy_DB")
-    records = ws.get_all_records()
-    return pd.DataFrame(records) if records else pd.DataFrame()
-  except Exception:
-    return pd.DataFrame()
-
-
-@st.cache_data(ttl=3600, show_spinner=False)
-def fetch_directory_table():
-  """Loads the Directory tab once per hour."""
-  spreadsheet = get_spreadsheet_handle()
-  if spreadsheet is None:
-    return pd.DataFrame()
-  try:
-    ws = spreadsheet.worksheet("Directory")
-    records = ws.get_all_records()
-    return pd.DataFrame(records) if records else pd.DataFrame()
-  except Exception:
-    return pd.DataFrame()
