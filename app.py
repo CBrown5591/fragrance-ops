@@ -116,9 +116,15 @@ except ImportError:
 
 from trip_engine import (
     get_capsule_recommendations, generate_all_playbook_combinations,
-    load_saved_trips, save_trip, delete_saved_trip,
-    extract_packed_items, filter_matrix_by_trip
+    load_saved_trips, save_trip, delete_saved_trip
 )
+try:
+    from trip_engine import extract_packed_items, filter_matrix_by_trip
+except ImportError:
+    def extract_packed_items(trip_data):
+        return [], []
+    def filter_matrix_by_trip(matrix_df, trip_data):
+        return matrix_df
 try:
     from trip_engine import build_progressive_capsule, get_all_unique_colognes
     HAS_PROGRESSIVE_TRIP = True
