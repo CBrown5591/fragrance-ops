@@ -714,3 +714,97 @@ def score_trip_capsule(
             })
 
     return pd.DataFrame(rows)
+
+
+def rank_next_capsule_candidates(
+    selected_bases: list,
+    selected_colognes: list,
+    all_candidates: list,
+    target_badges: list,
+    matrix_df: pd.DataFrame,
+    dir_df: pd.DataFrame,
+    tax_df: pd.DataFrame,
+    active_season: str = "Early Fall (Transitional 58°F – 72°F)",
+) -> list:
+    """
+    Ranks remaining unpicked colognes using a progressive, greedy capsule formula:
+      fit_score = (0.55 * avg_synergy) + (0.45 * scenario_gap_bonus) - clash_penalty
+    Prioritizes bottles that synergize with ALREADY SELECTED bases & colognes while
+    expanding coverage into any uncovered target_badges (WP, EC, DN, LO, NL).
+    """
+    used = {str(x).strip().lower() for x in (selected_bases + selected_colognes)}
+    target_set = set(target_badges or [])
+
+    # Determine which scenarios are already covered by the packed bag
+    covered_scenarios = set()
+    if matrix_df is not None and not matrix_df.empty and selected_colognes:
+        for col_name in selected_colognes:
+            c_low = str(col_name).split("(")[0].strip().lower()
+            if not c_low:
+                continue
+            matches = matrix_df[
+                matrix_df["Top Layer"].astype(str).str.lower().str.contains(c_low, na=False, regex=False)
+            ]
+            for scen_str in matches["Eligible Scenarios"].dropna().astype(str):
+                for code in ["WP", "EC", "DN", "LO", "NL"]:
+                    if code in scen_str.upper():
+                        covered_scenarios.add(code)
+
+    uncovered = target_set - covered_scenarios
+    ranked = []
+
+    for cand in all_candidates:
+        c_str = str(cand).strip()
+        if not c_str or c_str.lower() in used:
+            continue
+
+        # 1. Average synergy against every already-selected base & cologne
+        scores = []
+        has_clash = False
+        for existing in (selected_bases + selected_colognes):
+            res = evaluate_pairing(existing, c_str, dir_df, tax_df, active_season=active_season)
+            scores.append(res["score"])
+            if res.get("clashes"):
+                has_clash = True
+
+        avg_synergy = (sum(scores) / len(scores)) if scores else 65.0
+
+        # 2. Check which uncovered trip scenarios this candidate unlocks
+        cand_scenarios = set()
+        if matrix_df is not None and not matrix_df.empty:
+            c_low = c_str.split("(")[0].strip().lower()
+            matches = matrix_df[
+                matrix_df["Top Layer"].astype(str).str.lower().str.contains(c_low, na=False, regex=False)
+            ]
+            for scen_str in matches["Eligible Scenarios"].dropna().astype(str):
+                for code in ["WP", "EC", "DN", "LO", "NL"]:
+                    if code in scen_str.upper():
+                        cand_scenarios.add(code)
+
+        newly_covered = uncovered & cand_scenarios
+        if uncovered:
+            gap_bonus = (len(newly_covered) / len(uncovered)) * 100.0
+        else:
+            gap_bonus = (len(target_set & cand_scenarios) / max(len(target_set), 1)) * 60.0
+
+        clash_penalty = 30.0 if has_clash else 0.0
+        fit_score = round((0.55 * avg_synergy) + (0.45 * gap_bonus) - clash_penalty, 1)
+
+        role_label = (
+            f"Expands into {', '.join(sorted(newly_covered))}"
+            if newly_covered
+            else f"Reinforces {', '.join(sorted(cand_scenarios & target_set)) or 'Capsule'}"
+        )
+
+        ranked.append({
+            "name": c_str,
+            "role": f"{role_label} (Fit: {fit_score}/100)",
+            "notes": f"Avg Synergy: {round(avg_synergy, 1)}/100 • {'⚠ Clash Risk' if has_clash else '✓ Zero Clashes'}",
+            "fit_score": fit_score,
+            "avg_synergy": round(avg_synergy, 1),
+            "newly_covered": sorted(newly_covered),
+            "has_clash": has_clash,
+        })
+
+    ranked.sort(key=lambda x: (-x["fit_score"], -x["avg_synergy"], x["name"]))
+    return ranked
