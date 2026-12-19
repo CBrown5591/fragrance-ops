@@ -8,6 +8,8 @@ import io
 import re
 
 # Import modular components
+from note_engine import rank_next_capsule_candidates
+from trip_engine import build_progressive_capsule
 from config import (
     ICON_B64, CUSTOM_CSS, PRESET_CITIES, SCENARIO_OPTIONS,
     DEFAULT_PALETTE
