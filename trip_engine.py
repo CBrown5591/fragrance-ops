@@ -402,3 +402,72 @@ def delete_saved_trip(trip_name):
         except Exception:
             return False
     return False
+
+
+def get_all_unique_colognes(matrix_df=None, dir_df=None):
+    """Collects all unique colognes (excluding creams/talc) across Directory and matrix_df."""
+    items = set()
+    if dir_df is not None and not dir_df.empty and "Fragrance Name" in dir_df.columns:
+        for _, row in dir_df.iterrows():
+            fname = str(row.get("Fragrance Name", "")).strip()
+            vrank = str(row.get("Versatility Rank", "")).strip()
+            if fname and "(Body Cream)" not in fname and not vrank.startswith("T") and "Particle No. 34" not in fname:
+                items.add(fname)
+    if matrix_df is not None and not matrix_df.empty and "Top Layer" in matrix_df.columns:
+        for t in matrix_df["Top Layer"].dropna().unique():
+            t_str = str(t).strip()
+            if t_str and "/" not in t_str and "(Body Cream)" not in t_str and t_str.lower() != "nan":
+                items.add(t_str)
+    return sorted(items)
+
+
+def build_progressive_capsule(
+    bases,
+    bottle_count,
+    target_badges,
+    offsets,
+    matrix_df=None,
+    dir_df=None,
+    tax_df=None,
+    active_season="Early Fall (Transitional 58°F – 72°F)",
+    rank_fn=None,
+    pool_fallback=None,
+):
+    """
+    Builds a progressive travel roster of length `bottle_count` where each slot N
+    is dynamically chosen from the FULL collection to maximize synergy with:
+      - Already-selected Anchor Base Cream(s)
+      - Already-selected Bottles 1..N-1
+      - Uncovered target_badges (WP, EC, DN, LO, NL)
+    Clicking Swap #N cycles through the ranked candidates for slot N!
+    """
+    base_names = [b["name"] if isinstance(b, dict) else str(b) for b in (bases or [])]
+    all_candidates = get_all_unique_colognes(matrix_df=matrix_df, dir_df=dir_df)
+
+    # Fallback to static TRIP_POOLS if note_engine / taxonomy aren't loaded
+    if rank_fn is None or tax_df is None or tax_df.empty or not all_candidates:
+        fb = pool_fallback or []
+        return fb[:bottle_count]
+
+    selected_entries = []
+    selected_names = []
+
+    for slot_idx in range(1, bottle_count + 1):
+        ranked = rank_fn(
+            selected_bases=base_names,
+            selected_colognes=selected_names,
+            all_candidates=all_candidates,
+            target_badges=target_badges,
+            matrix_df=matrix_df,
+            dir_df=dir_df,
+            tax_df=tax_df,
+            active_season=active_season,
+        )
+        if not ranked:
+            break
+        off = (offsets or {}).get(f"col_{slot_idx}", 0) % len(ranked)
+        pick = ranked[off]
+        selected_entries.append(pick)
+        selected_names.append(pick["name"])
+
+    return selected_entries
