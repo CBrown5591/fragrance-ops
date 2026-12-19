@@ -335,7 +335,7 @@ def generate_all_playbook_combinations(bases, colognes, target_badges, matrix_df
             solo_desc = f"Clean canvas prep; highlights natural {col['notes']} without base interference."
             if matrix_df is not None and not matrix_df.empty:
                 match = matrix_df[
-                    (matrix_df["Top Layer"].astype(str).str.contains(col['name'].split('/')[0].strip()[:8], case=False, na=False)) &
+                    (matrix_df["Top Layer"].astype(str).str.contains(col['name'].split('/')[0].strip()[:8], case=False, na=False, regex=False)) &
                     (matrix_df["Pairing Type"] == "Standalone Solo Wear")
                 ]
                 if not match.empty:
@@ -355,8 +355,8 @@ def generate_all_playbook_combinations(bases, colognes, target_badges, matrix_df
                 layer_desc = f"Binds volatile top notes of {col['name'].split('/')[0].strip()} onto {b['name']} lipid foundation."
                 if matrix_df is not None and not matrix_df.empty:
                     match = matrix_df[
-                        (matrix_df["Top Layer"].astype(str).str.contains(col['name'].split('/')[0].strip()[:8], case=False, na=False)) &
-                        (matrix_df["Base Layer"].astype(str).str.contains(b['name'].replace(" Cream", "").strip()[:6], case=False, na=False))
+                        (matrix_df["Top Layer"].astype(str).str.contains(col['name'].split('/')[0].strip()[:8], case=False, na=False, regex=False)) &
+                        (matrix_df["Base Layer"].astype(str).str.contains(b['name'].replace(" Cream", "").strip()[:6], case=False, na=False, regex=False))
                     ]
                     if not match.empty:
                         layer_desc = match.iloc[0].get("Scent Profile & Notes Breakdown", layer_desc)
