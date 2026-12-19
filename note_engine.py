@@ -656,3 +656,61 @@ def load_custom_blends(spreadsheet=None) -> pd.DataFrame:
             pass
     local_blends = _load_local_blends()
     return pd.DataFrame(local_blends) if local_blends else pd.DataFrame()
+
+def score_trip_capsule(
+    bases: list,
+    colognes: list,
+    target_badges: list,
+    dir_df: pd.DataFrame,
+    tax_df: pd.DataFrame,
+    active_season: str = "Early Fall (Transitional 58°F – 72°F)",
+) -> pd.DataFrame:
+    """
+    Evaluates every Base Cream + Cologne pairing in a packed travel capsule
+    against Note_Taxonomy_DB and the destination's thermodynamic weather band.
+    Returns a DataFrame with Harmony Score, Verdict, Weather Fit, and Clashes.
+    """
+    if not bases or not colognes or tax_df is None or tax_df.empty:
+        return pd.DataFrame()
+
+    rows = []
+    seen_pairs = set()
+
+    for b in bases:
+        b_name = b.get("name", str(b)) if isinstance(b, dict) else str(b)
+        b_clean = b_name.strip()
+        if not b_clean or "unscented" in b_clean.lower() or "none" in b_clean.lower():
+            continue
+
+        for c in colognes:
+            c_name = c.get("name", str(c)) if isinstance(c, dict) else str(c)
+            c_clean = c_name.strip()
+            pair_key = (b_clean.lower(), c_clean.lower())
+            if pair_key in seen_pairs:
+                continue
+            seen_pairs.add(pair_key)
+
+            res = evaluate_pairing(b_clean, c_clean, dir_df, tax_df, active_season=active_season)
+
+            # Summarize weather fit from warnings
+            wx_warnings = [w for w in res.get("warnings", []) if "Heat Ceiling" in w or "Cold Floor" in w]
+            if not wx_warnings:
+                wx_fit = "Optimal Fit"
+            elif any("Heat Ceiling" in w for w in wx_warnings):
+                wx_fit = "Heat Caution"
+            else:
+                wx_fit = "Cold Caution"
+
+            clashes_str = "; ".join(res.get("clashes", [])) if res.get("clashes") else "None"
+
+            rows.append({
+                "Base Layer": b_clean,
+                "Top Layer": c_clean,
+                "Harmony Score": res["score"],
+                "Verdict": res["verdict"],
+                "Weather Fit": wx_fit,
+                "Clashes": clashes_str,
+                "Application Protocol": res["protocol"],
+            })
+
+    return pd.DataFrame(rows)
