@@ -728,7 +728,7 @@ def rank_next_capsule_candidates(
 ) -> list:
     """
     Ranks remaining unpicked colognes using a progressive, greedy capsule formula:
-      fit_score = (0.55 * avg_synergy) + (0.45 * scenario_gap_bonus) - clash_penalty
+      fit_score = (0.70 * avg_synergy) + (0.30 * scenario_gap_bonus) - clash_penalty
     Prioritizes bottles that synergize with ALREADY SELECTED bases & colognes while
     expanding coverage into any uncovered target_badges (WP, EC, DN, LO, NL).
     """
@@ -783,12 +783,21 @@ def rank_next_capsule_candidates(
 
         newly_covered = uncovered & cand_scenarios
         if uncovered:
-            gap_bonus = (len(newly_covered) / len(uncovered)) * 100.0
+            n_new = len(newly_covered)
+            if n_new == 0:
+                gap_bonus = 20.0  # Pure reinforcement / synergy play
+            elif n_new == 1:
+                gap_bonus = 65.0  # Strong specialist pick
+            elif n_new == 2:
+                gap_bonus = 85.0  # Dual-role bridge
+            else:
+                gap_bonus = 100.0  # Multi-role generalist (capped)
         else:
-            gap_bonus = (len(target_set & cand_scenarios) / max(len(target_set), 1)) * 60.0
+            # All trip scenarios already covered — reward pure synergy + versatility lightly
+            gap_bonus = (len(target_set & cand_scenarios) / max(len(target_set), 1)) * 40.0
 
         clash_penalty = 30.0 if has_clash else 0.0
-        fit_score = round((0.55 * avg_synergy) + (0.45 * gap_bonus) - clash_penalty, 1)
+        fit_score = round((0.70 * avg_synergy) + (0.30 * gap_bonus) - clash_penalty, 1)
 
         role_label = (
             f"Expands into {', '.join(sorted(newly_covered))}"
