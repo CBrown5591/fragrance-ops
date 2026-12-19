@@ -116,7 +116,8 @@ except ImportError:
 
 from trip_engine import (
     get_capsule_recommendations, generate_all_playbook_combinations,
-    load_saved_trips, save_trip, delete_saved_trip
+    load_saved_trips, save_trip, delete_saved_trip,
+    extract_packed_items, filter_matrix_by_trip
 )
 try:
     from trip_engine import build_progressive_capsule, get_all_unique_colognes
@@ -319,6 +320,32 @@ else:
     tax_df = fetch_note_taxonomy()
     dir_df = fetch_directory_table()
     custom_blends_df = fetch_custom_blends_table()
+
+# --- SIDEBAR: VACATION / TRAVEL PROFILE LOCK ---
+saved_trips_sidebar = load_saved_trips()
+trip_lock_options = ["Home Wardrobe (All Items)"] + list(saved_trips_sidebar.keys())
+
+with st.sidebar:
+    st.markdown("---")
+    st.subheader("🧳 Travel / Vacation Lock")
+    selected_trip_lock = st.selectbox(
+        "Active Rotation Pool:",
+        options=trip_lock_options,
+        key="active_vacation_profile",
+        help="Load a saved Trip Capsule to restrict all daily recommendations strictly to packed items."
+    )
+    if selected_trip_lock != "Home Wardrobe (All Items)":
+        active_trip_data = saved_trips_sidebar[selected_trip_lock]
+        packed_bases_sb, packed_colognes_sb = extract_packed_items(active_trip_data)
+        matrix_df = filter_matrix_by_trip(matrix_df, active_trip_data)
+        st.success(f"Locked to **{selected_trip_lock}** ({len(matrix_df)} valid combos)")
+        with st.expander("View Packed Capsule", expanded=False):
+            st.markdown("**🧴 Packed Bases:**")
+            for b in packed_bases_sb:
+                st.markdown(f"- {b}")
+            st.markdown("**🍾 Packed Colognes:**")
+            for c in packed_colognes_sb:
+                st.markdown(f"- {c}")
 
 # ---------------------------------------------------------
 # MAIN APP TABS
