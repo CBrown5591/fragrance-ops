@@ -8,8 +8,6 @@ import io
 import re
 
 # Import modular components
-from note_engine import rank_next_capsule_candidates
-from trip_engine import build_progressive_capsule
 from config import (
     ICON_B64, CUSTOM_CSS, PRESET_CITIES, SCENARIO_OPTIONS,
     DEFAULT_PALETTE
@@ -100,11 +98,12 @@ try:
     from note_engine import (
         evaluate_pairing, save_custom_blend,
         load_custom_blends, find_missing_dna_gaps,
-        score_trip_capsule
+        score_trip_capsule, rank_next_capsule_candidates
     )
     HAS_NOTE_ENGINE = True
     HAS_TRIP_SCORER = True
 except ImportError:
+    rank_next_capsule_candidates = None
     HAS_TRIP_SCORER = False
     try:
         from note_engine import (
@@ -119,6 +118,11 @@ from trip_engine import (
     get_capsule_recommendations, generate_all_playbook_combinations,
     load_saved_trips, save_trip, delete_saved_trip
 )
+try:
+    from trip_engine import build_progressive_capsule, get_all_unique_colognes
+    HAS_PROGRESSIVE_TRIP = True
+except ImportError:
+    HAS_PROGRESSIVE_TRIP = False
 
 # Import transition engine with resilient fallback
 try:
@@ -1352,6 +1356,10 @@ with tab_planner:
         st.session_state.trip_offsets = {"base_1": 0, "base_2": 1, "col_1": 0, "col_2": 0, "col_3": 0, "col_4": 0, "col_5": 0, "col_6": 0}
     if "trip_bottle_count" not in st.session_state:
         st.session_state.trip_bottle_count = 1
+    if "trip_manual_bases" not in st.session_state:
+        st.session_state.trip_manual_bases = {"base_1": "Auto (Engine Pick)", "base_2": "Auto (Engine Pick)"}
+    if "trip_manual_cols" not in st.session_state:
+        st.session_state.trip_manual_cols = {}
     saved_trips_data = load_saved_trips()
     
     if saved_trips_data:
@@ -1435,18 +1443,50 @@ with tab_planner:
 </div>""", unsafe_allow_html=True)
 
     capsule = get_capsule_recommendations(t_band, t_wx["temp"], cream_choice, st.session_state.trip_offsets)
-    base_1 = capsule["base_1"]
-    base_2 = capsule["base_2"]
+    # Build full cream roster from Directory + Unscented Canvas options
+    cream_options_list = ["Auto (Engine Pick)"]
+    if not dir_df.empty and "Fragrance Name" in dir_df.columns:
+        cream_options_list.extend(sorted([
+            str(x).strip() for x in dir_df["Fragrance Name"].dropna().unique()
+            if "(Body Cream)" in str(x)
+        ]))
+    for extra_c in ["Unscented Body Lotion", "Unscented Body Butter"]:
+        if extra_c not in cream_options_list:
+            cream_options_list.append(extra_c)
+
+    b1_man = st.session_state.trip_manual_bases.get("base_1", "Auto (Engine Pick)")
+    if b1_man != "Auto (Engine Pick)" and b1_man in cream_options_list:
+        base_1 = {"name": b1_man, "desc": "Manual override selected — progressive bottle recommendations below are ranked around this cream."}
+    else:
+        base_1 = capsule["base_1"]
+
+    base_2 = None
+    if capsule["base_2"]:
+        b2_man = st.session_state.trip_manual_bases.get("base_2", "Auto (Engine Pick)")
+        if b2_man != "Auto (Engine Pick)" and b2_man in cream_options_list:
+            base_2 = {"name": b2_man, "desc": "Manual override selected — progressive bottle recommendations below are ranked around both creams."}
+        else:
+            base_2 = capsule["base_2"]
+
     active_bases = [base_1] + ([base_2] if base_2 else [])
-    
+
     st.markdown(f"""<div class="capsule-card">
 <span class="badge-tag">FOUNDATION ANCHOR #1</span>
 <h3 style="color: #58A6FF; margin: 4px 0; font-size: 18px;">{base_1['name']}</h3>
 <p style="margin: 0; font-size: 13px; color: #8B949E;">{base_1['desc']}</p>
 </div>""", unsafe_allow_html=True)
-    if st.button("🎲 Shuffle Anchor Cream #1", key="btn_shuf_b1"):
-        st.session_state.trip_offsets["base_1"] += 1
-        st.rerun()
+    b1_c1, b1_c2 = st.columns([2, 1])
+    with b1_c1:
+        b1_idx = cream_options_list.index(b1_man) if b1_man in cream_options_list else 0
+        sel_b1 = st.selectbox("Anchor Cream #1 Override", cream_options_list, index=b1_idx, key="sel_manual_b1", label_visibility="collapsed")
+        if sel_b1 != st.session_state.trip_manual_bases.get("base_1"):
+            st.session_state.trip_manual_bases["base_1"] = sel_b1
+            st.rerun()
+    with b1_c2:
+        if st.button("🎲 Shuffle #1", key="btn_shuf_b1", use_container_width=True):
+            st.session_state.trip_manual_bases["base_1"] = "Auto (Engine Pick)"
+            st.session_state.trip_offsets["base_1"] += 1
+            st.rerun()
 
     if base_2:
         st.markdown(f"""<div class="capsule-card">
@@ -1454,23 +1494,67 @@ with tab_planner:
 <h3 style="color: #BC8CFF; margin: 4px 0; font-size: 18px;">{base_2['name']}</h3>
 <p style="margin: 0; font-size: 13px; color: #8B949E;">{base_2['desc']}</p>
 </div>""", unsafe_allow_html=True)
-        if st.button("🎲 Shuffle Anchor Cream #2", key="btn_shuf_b2"):
-            st.session_state.trip_offsets["base_2"] += 1
-            st.rerun()
+        b2_c1, b2_c2 = st.columns([2, 1])
+        with b2_c1:
+            b2_man = st.session_state.trip_manual_bases.get("base_2", "Auto (Engine Pick)")
+            b2_idx = cream_options_list.index(b2_man) if b2_man in cream_options_list else 0
+            sel_b2 = st.selectbox("Anchor Cream #2 Override", cream_options_list, index=b2_idx, key="sel_manual_b2", label_visibility="collapsed")
+            if sel_b2 != st.session_state.trip_manual_bases.get("base_2"):
+                st.session_state.trip_manual_bases["base_2"] = sel_b2
+                st.rerun()
+        with b2_c2:
+            if st.button("🎲 Shuffle #2", key="btn_shuf_b2", use_container_width=True):
+                st.session_state.trip_manual_bases["base_2"] = "Auto (Engine Pick)"
+                st.session_state.trip_offsets["base_2"] += 1
+                st.rerun()
 
-    # Build expandable fragrance roster (starts at 1 bottle, user can add/remove up to 6)
-    colognes = build_progressive_capsule(
-    bases=active_bases,
-    bottle_count=st.session_state.trip_bottle_count,
-    target_badges=target_badges,
-    offsets=st.session_state.trip_offsets,
-    matrix_df=matrix_df,
-    dir_df=dir_df,
-    tax_df=tax_df,
-    active_season=t_band,
-    rank_fn=rank_next_capsule_candidates if HAS_NOTE_ENGINE else None,
-    pool_fallback=[capsule["col_1"], capsule["col_2"], capsule["col_3"], capsule["col_4"]],
-)
+    # Build full collection list for manual overrides
+    if HAS_PROGRESSIVE_TRIP:
+        all_trip_colognes = get_all_unique_colognes(matrix_df=matrix_df, dir_df=dir_df)
+    else:
+        all_trip_colognes = sorted([
+            str(x).strip() for x in dir_df.get("Fragrance Name", pd.Series([], dtype=str)).dropna().unique()
+            if "(Body Cream)" not in str(x) and "Particle No. 34" not in str(x)
+        ]) if not dir_df.empty else []
+
+    manual_bottle_options = ["Auto (Engine Pick)"] + all_trip_colognes
+    base_names_for_rank = [b["name"] for b in active_bases]
+
+    # Build progressive roster slot-by-slot, honoring any manual override locks
+    colognes = []
+    selected_names_so_far = []
+    pool_fallback = [capsule["col_1"], capsule["col_2"], capsule["col_3"], capsule["col_4"]]
+
+    for slot_i in range(1, st.session_state.trip_bottle_count + 1):
+        slot_key = f"col_{slot_i}"
+        man_choice = st.session_state.trip_manual_cols.get(slot_key, "Auto (Engine Pick)")
+        if man_choice != "Auto (Engine Pick)" and man_choice in all_trip_colognes:
+            entry = {
+                "name": man_choice,
+                "role": "🔒 Manual Override Selected",
+                "notes": "Locked manually — subsequent slots re-rank around this bottle."
+            }
+        elif rank_next_capsule_candidates is not None and not tax_df.empty and all_trip_colognes:
+            ranked = rank_next_capsule_candidates(
+                selected_bases=base_names_for_rank,
+                selected_colognes=selected_names_so_far,
+                all_candidates=all_trip_colognes,
+                target_badges=target_badges,
+                matrix_df=matrix_df,
+                dir_df=dir_df,
+                tax_df=tax_df,
+                active_season=t_band,
+            )
+            if ranked:
+                off = st.session_state.trip_offsets.get(slot_key, 0) % len(ranked)
+                entry = ranked[off]
+            else:
+                entry = pool_fallback[(slot_i - 1) % len(pool_fallback)]
+        else:
+            entry = pool_fallback[(slot_i - 1) % len(pool_fallback)]
+
+        colognes.append(entry)
+        selected_names_so_far.append(entry["name"])
 
     hdr_c1, hdr_c2, hdr_c3 = st.columns([2.5, 1.2, 1.2])
     with hdr_c1:
@@ -1481,20 +1565,35 @@ with tab_planner:
             st.rerun()
     with hdr_c3:
         if st.button("➖ Remove Bottle", key="btn_rem_trip_bottle", use_container_width=True, disabled=(st.session_state.trip_bottle_count <= 1)):
+            rem_key = f"col_{st.session_state.trip_bottle_count}"
+            st.session_state.trip_manual_cols.pop(rem_key, None)
             st.session_state.trip_bottle_count -= 1
             st.rerun()
 
     for i, col in enumerate(colognes, 1):
         slot_key = f"col_{i}"
-        c_box1, c_box2 = st.columns([4, 1])
-        with c_box1:
-            st.markdown(f"""<div style="background-color: #161B22; border-left: 4px solid #58A6FF; border-radius: 6px; padding: 10px 14px; margin-bottom: 8px;">
+        st.markdown(f"""<div style="background-color: #161B22; border-left: 4px solid #58A6FF; border-radius: 6px; padding: 10px 14px; margin-bottom: 4px;">
 <div style="font-size: 14.5px; font-weight: 600; color: #E6EDF3;">Bottle #{i}: <span style="color: #58A6FF;">{col['name']}</span></div>
 <div style="font-size: 12px; color: #BC8CFF; margin-top: 1px;">{col['role']}</div>
 <div style="font-size: 12.5px; color: #8B949E; margin-top: 3px;">{col['notes']}</div>
 </div>""", unsafe_allow_html=True)
+        c_box1, c_box2 = st.columns([3, 1])
+        with c_box1:
+            curr_man = st.session_state.trip_manual_cols.get(slot_key, "Auto (Engine Pick)")
+            man_idx = manual_bottle_options.index(curr_man) if curr_man in manual_bottle_options else 0
+            sel_man = st.selectbox(
+                f"Bottle #{i} Manual Override",
+                manual_bottle_options,
+                index=man_idx,
+                key=f"sel_manual_{slot_key}",
+                label_visibility="collapsed"
+            )
+            if sel_man != curr_man:
+                st.session_state.trip_manual_cols[slot_key] = sel_man
+                st.rerun()
         with c_box2:
             if st.button(f"🎲 Swap #{i}", key=f"btn_shuf_{slot_key}", use_container_width=True):
+                st.session_state.trip_manual_cols[slot_key] = "Auto (Engine Pick)"
                 st.session_state.trip_offsets[slot_key] += 1
                 st.rerun()
 
