@@ -1347,7 +1347,9 @@ with tab_planner:
     st.caption("Custom capsule builder, slot-level shuffling, full tactical playbook, and trip save management.")
     
     if "trip_offsets" not in st.session_state:
-        st.session_state.trip_offsets = {"base_1": 0, "base_2": 1, "col_1": 0, "col_2": 0, "col_3": 0, "col_4": 0}
+        st.session_state.trip_offsets = {"base_1": 0, "base_2": 1, "col_1": 0, "col_2": 0, "col_3": 0, "col_4": 0, "col_5": 0, "col_6": 0}
+    if "trip_bottle_count" not in st.session_state:
+        st.session_state.trip_bottle_count = 1
     saved_trips_data = load_saved_trips()
     
     if saved_trips_data:
@@ -1454,9 +1456,41 @@ with tab_planner:
             st.session_state.trip_offsets["base_2"] += 1
             st.rerun()
 
-    colognes = [capsule["col_1"], capsule["col_2"], capsule["col_3"], capsule["col_4"]]
-    st.write(f"**Curated {len(colognes)}-Bottle Roster:**")
-    
+    # Build expandable fragrance roster (starts at 1 bottle, user can add/remove up to 6)
+    base_pool = [capsule["col_1"], capsule["col_2"], capsule["col_3"], capsule["col_4"]]
+    # If user adds beyond 4 bottles, pull extra unique colognes from the master matrix / directory
+    if st.session_state.trip_bottle_count > 4:
+        used_names = {c["name"].strip().lower() for c in base_pool}
+        extra_candidates = []
+        if "Top Layer" in matrix_df.columns:
+            for t in matrix_df["Top Layer"].dropna().unique():
+                t_name = str(t).strip()
+                if t_name and t_name.lower() not in used_names and "/" not in t_name:
+                    extra_candidates.append({
+                        "name": t_name,
+                        "role": "Extra Travel Slot (Custom Addition)",
+                        "notes": "Expanded capsule slot — scored live by Note Engine below."
+                    })
+                    used_names.add(t_name.lower())
+        for slot_i in range(5, st.session_state.trip_bottle_count + 1):
+            if extra_candidates:
+                off = st.session_state.trip_offsets.get(f"col_{slot_i}", slot_i - 5)
+                base_pool.append(extra_candidates[off % len(extra_candidates)])
+
+    colognes = base_pool[:st.session_state.trip_bottle_count]
+
+    hdr_c1, hdr_c2, hdr_c3 = st.columns([2.5, 1.2, 1.2])
+    with hdr_c1:
+        st.write(f"**Curated {len(colognes)}-Bottle Roster:**")
+    with hdr_c2:
+        if st.button("➕ Add Bottle", key="btn_add_trip_bottle", use_container_width=True, disabled=(st.session_state.trip_bottle_count >= 6)):
+            st.session_state.trip_bottle_count += 1
+            st.rerun()
+    with hdr_c3:
+        if st.button("➖ Remove Bottle", key="btn_rem_trip_bottle", use_container_width=True, disabled=(st.session_state.trip_bottle_count <= 1)):
+            st.session_state.trip_bottle_count -= 1
+            st.rerun()
+
     for i, col in enumerate(colognes, 1):
         slot_key = f"col_{i}"
         c_box1, c_box2 = st.columns([4, 1])
