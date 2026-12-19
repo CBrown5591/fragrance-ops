@@ -471,3 +471,91 @@ def build_progressive_capsule(
         selected_names.append(pick["name"])
 
     return selected_entries
+
+
+def extract_packed_items(trip_data):
+    """Extracts normalized lists of packed creams and colognes from a saved trip dict."""
+    if not trip_data:
+        return [], []
+
+    packed_bases = []
+    packed_colognes = []
+
+    # Handle list-based storage (e.g., {"bases": [...], "colognes": [...]})
+    if "bases" in trip_data and isinstance(trip_data["bases"], list):
+        for b in trip_data["bases"]:
+            name = b.get("name", b) if isinstance(b, dict) else str(b)
+            if name and name.strip() not in packed_bases:
+                packed_bases.append(name.strip())
+
+    if "colognes" in trip_data and isinstance(trip_data["colognes"], list):
+        for c in trip_data["colognes"]:
+            name = c.get("name", c) if isinstance(c, dict) else str(c)
+            if name and name.strip() not in packed_colognes:
+                packed_colognes.append(name.strip())
+
+    # Handle slot-based storage (e.g., base_1, base_2, col_1..col_6)
+    for b_key in ["base_1", "base_2"]:
+        val = trip_data.get(b_key)
+        if val:
+            name = val.get("name", val) if isinstance(val, dict) else str(val)
+            if name and name.strip() not in packed_bases:
+                packed_bases.append(name.strip())
+
+    for c_key in ["col_1", "col_2", "col_3", "col_4", "col_5", "col_6"]:
+        val = trip_data.get(c_key)
+        if val:
+            name = val.get("name", val) if isinstance(val, dict) else str(val)
+            if name and name.strip() not in packed_colognes:
+                packed_colognes.append(name.strip())
+
+    return packed_bases, packed_colognes
+
+
+def filter_matrix_by_trip(matrix_df, trip_data):
+    """Restricts the master fragrance DataFrame strictly to items packed in the active trip."""
+    if matrix_df is None or matrix_df.empty or not trip_data:
+        return matrix_df
+
+    packed_bases, packed_colognes = extract_packed_items(trip_data)
+
+    # Normalize tokens (strip parenthetical DNA notes and 'Cream' suffix for resilient matching)
+    def normalize_tokens(items):
+        tokens = []
+        for item in items:
+            # Split slash aliases like "Creed Virgin Island Water / Alt. Colada"
+            for alias in str(item).split("/"):
+                clean = alias.split("(")[0].replace("Cream", "").strip().lower()
+                if len(clean) >= 3:
+                    tokens.append(clean)
+        return tokens
+
+    base_tokens = normalize_tokens(packed_bases)
+    col_tokens = normalize_tokens(packed_colognes)
+
+    def matches_any(cell_val, token_list):
+        val_lower = str(cell_val).strip().lower()
+        return any(tok in val_lower for tok in token_list)
+
+    def is_row_packed(row):
+        pairing_type = str(row.get("Pairing Type", "")).strip().lower()
+        base_layer = str(row.get("Base Layer", "")).strip()
+        top_layer = str(row.get("Top Layer", "")).strip()
+
+        # Top layer must always be one of the packed colognes
+        if not matches_any(top_layer, col_tokens):
+            return False
+
+        # 1. Standalone Solo Wear: valid as long as the cologne is packed
+        if "standalone" in pairing_type or "none" in base_layer.lower():
+            return True
+
+        # 2. Cologne Mixology: both Base Layer and Top Layer must be packed colognes
+        if "mixology" in pairing_type:
+            return matches_any(base_layer, col_tokens)
+
+        # 3. Body Cream Layer: Base Layer must be one of the packed creams
+        return matches_any(base_layer, base_tokens)
+
+    mask = matrix_df.apply(is_row_packed, axis=1)
+    return matrix_df[mask].copy()
