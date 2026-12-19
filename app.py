@@ -97,11 +97,21 @@ except ImportError:
 try:
     from note_engine import (
         evaluate_pairing, save_custom_blend,
-        load_custom_blends, find_missing_dna_gaps
+        load_custom_blends, find_missing_dna_gaps,
+        score_trip_capsule
     )
     HAS_NOTE_ENGINE = True
+    HAS_TRIP_SCORER = True
 except ImportError:
-    HAS_NOTE_ENGINE = False
+    HAS_TRIP_SCORER = False
+    try:
+        from note_engine import (
+            evaluate_pairing, save_custom_blend,
+            load_custom_blends, find_missing_dna_gaps
+        )
+        HAS_NOTE_ENGINE = True
+    except ImportError:
+        HAS_NOTE_ENGINE = False
 
 from trip_engine import (
     get_capsule_recommendations, generate_all_playbook_combinations,
@@ -1466,6 +1476,47 @@ with tab_planner:
     st.caption("Full tactical matrix displaying every combination achievable with your selected travel kit across your chosen scenarios:")
     
     playbook_df = generate_all_playbook_combinations(active_bases, colognes, target_badges, matrix_df)
+    if HAS_TRIP_SCORER and not tax_df.empty:
+        scored_playbook = score_trip_capsule(active_bases, colognes, target_badges, dir_df, tax_df, active_season=t_band)
+        if not scored_playbook.empty:
+            st.markdown("**🧪 Live Note-Engine Audit (Harmony Score, Clash & Weather-Fit Check):**")
+            col_s1, col_s2, col_s3 = st.columns(3)
+            avg_score = round(scored_playbook["Harmony Score"].mean(), 1)
+            clash_cnt = int((scored_playbook["Clashes"].astype(str).str.strip() != "None").sum())
+            elite_cnt = int((scored_playbook["Harmony Score"] >= 80).sum())
+            col_s1.metric("Avg Capsule Harmony", f"{avg_score} / 100")
+            col_s2.metric("Elite Combos (80+)", f"{elite_cnt} / {len(scored_playbook)}")
+            col_s3.metric("Clash Flags", clash_cnt)
+            # Merge Harmony Score, Verdict, Weather Fit, and Clashes onto playbook_df by matching Base + Top
+            playbook_df = playbook_df.copy()
+            score_lookup = {
+                (str(r["Base Layer"]).strip().lower(), str(r["Top Layer"]).strip().lower()): r
+                for _, r in scored_playbook.iterrows()
+            }
+            scores_col, verdicts_col, wx_col, clash_col = [], [], [], []
+            for _, row in playbook_df.iterrows():
+                b_key = str(row.get("Base Layer", "")).strip().lower()
+                t_key = str(row.get("Top Layer / Cologne", "")).strip().lower()
+                if "clean canvas" in b_key or "none" in b_key:
+                    scores_col.append("Solo")
+                    verdicts_col.append("Clean Canvas")
+                    wx_col.append("Destination Fit")
+                    clash_col.append("None")
+                elif (b_key, t_key) in score_lookup:
+                    sr = score_lookup[(b_key, t_key)]
+                    scores_col.append(f"{sr['Harmony Score']} / 100")
+                    verdicts_col.append(sr["Verdict"])
+                    wx_col.append(sr["Weather Fit"])
+                    clash_col.append(sr["Clashes"])
+                else:
+                    scores_col.append("—")
+                    verdicts_col.append("—")
+                    wx_col.append("—")
+                    clash_col.append("None")
+            playbook_df["Harmony Score"] = scores_col
+            playbook_df["Note Engine Verdict"] = verdicts_col
+            playbook_df["Weather Fit"] = wx_col
+            playbook_df["Clash Alert"] = clash_col
     st.dataframe(playbook_df, use_container_width=True, hide_index=True)
     
     st.markdown("---")
