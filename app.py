@@ -1459,27 +1459,18 @@ with tab_planner:
             st.rerun()
 
     # Build expandable fragrance roster (starts at 1 bottle, user can add/remove up to 6)
-    base_pool = [capsule["col_1"], capsule["col_2"], capsule["col_3"], capsule["col_4"]]
-    # If user adds beyond 4 bottles, pull extra unique colognes from the master matrix / directory
-    if st.session_state.trip_bottle_count > 4:
-        used_names = {c["name"].strip().lower() for c in base_pool}
-        extra_candidates = []
-        if "Top Layer" in matrix_df.columns:
-            for t in matrix_df["Top Layer"].dropna().unique():
-                t_name = str(t).strip()
-                if t_name and t_name.lower() not in used_names and "/" not in t_name:
-                    extra_candidates.append({
-                        "name": t_name,
-                        "role": "Extra Travel Slot (Custom Addition)",
-                        "notes": "Expanded capsule slot — scored live by Note Engine below."
-                    })
-                    used_names.add(t_name.lower())
-        for slot_i in range(5, st.session_state.trip_bottle_count + 1):
-            if extra_candidates:
-                off = st.session_state.trip_offsets.get(f"col_{slot_i}", slot_i - 5)
-                base_pool.append(extra_candidates[off % len(extra_candidates)])
-
-    colognes = base_pool[:st.session_state.trip_bottle_count]
+    colognes = build_progressive_capsule(
+    bases=active_bases,
+    bottle_count=st.session_state.trip_bottle_count,
+    target_badges=target_badges,
+    offsets=st.session_state.trip_offsets,
+    matrix_df=matrix_df,
+    dir_df=dir_df,
+    tax_df=tax_df,
+    active_season=t_band,
+    rank_fn=rank_next_capsule_candidates if HAS_NOTE_ENGINE else None,
+    pool_fallback=[capsule["col_1"], capsule["col_2"], capsule["col_3"], capsule["col_4"]],
+)
 
     hdr_c1, hdr_c2, hdr_c3 = st.columns([2.5, 1.2, 1.2])
     with hdr_c1:
