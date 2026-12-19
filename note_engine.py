@@ -159,12 +159,24 @@ def parse_tags(tag_str: str) -> set:
     return {t.strip().upper() for t in str(tag_str).split("|") if t.strip()}
 
 
-def build_taxonomy_lookup(tax_df: pd.DataFrame) -> dict:
-    """Indexes Note_Taxonomy_DB by canonical Note_Name (lowercased) and Note_ID."""
-    lookup = {}
-    if tax_df is None or tax_df.empty:
-        return lookup
+# Module-level in-memory caches so reshuffles don't rebuild lookups 1,400+ times per click
+_TAX_CACHE_KEY = None
+_TAX_LOOKUP_CACHE = {}
+_BOTTLE_NOTES_CACHE_KEY = None
+_BOTTLE_NOTES_CACHE = {}
 
+
+def build_taxonomy_lookup(tax_df: pd.DataFrame) -> dict:
+    """Indexes Note_Taxonomy_DB once per DataFrame version and reuses it from memory."""
+    global _TAX_CACHE_KEY, _TAX_LOOKUP_CACHE
+    if tax_df is None or tax_df.empty:
+        return {}
+
+    cache_key = (id(tax_df), len(tax_df))
+    if cache_key == _TAX_CACHE_KEY and _TAX_LOOKUP_CACHE:
+        return _TAX_LOOKUP_CACHE
+
+    lookup = {}
     for _, row in tax_df.iterrows():
         rec = row.to_dict()
         rec["bridge_set"] = parse_tags(rec.get("Bridge_Group_Tags", ""))
@@ -192,6 +204,8 @@ def build_taxonomy_lookup(tax_df: pd.DataFrame) -> dict:
             if len(p) >= 4 and p not in lookup:
                 lookup[p] = rec
 
+    _TAX_CACHE_KEY = cache_key
+    _TAX_LOOKUP_CACHE = lookup
     return lookup
 
 
@@ -213,9 +227,22 @@ def resolve_note_token(raw_token: str, lookup: dict):
 
 
 def extract_bottle_notes(bottle_name: str, dir_df: pd.DataFrame, tax_df: pd.DataFrame) -> list:
-    """Finds all canonical Note_Taxonomy_DB records associated with a bottle or cream."""
+    """Caches resolved canonical Note_Taxonomy_DB records per bottle for O(1) reshuffles."""
+    global _BOTTLE_NOTES_CACHE_KEY, _BOTTLE_NOTES_CACHE
     if not bottle_name:
         return []
+
+    dir_key = (id(dir_df), len(dir_df)) if (dir_df is not None and not dir_df.empty) else (0, 0)
+    tax_key = (id(tax_df), len(tax_df)) if (tax_df is not None and not tax_df.empty) else (0, 0)
+    combined_key = (dir_key, tax_key)
+    if combined_key != _BOTTLE_NOTES_CACHE_KEY:
+        _BOTTLE_NOTES_CACHE_KEY = combined_key
+        _BOTTLE_NOTES_CACHE = {}
+
+    b_key = str(bottle_name).strip().lower()
+    if b_key in _BOTTLE_NOTES_CACHE:
+        return _BOTTLE_NOTES_CACHE[b_key]
+
     lookup = build_taxonomy_lookup(tax_df)
     bottle_clean = bottle_name.split("(")[0].replace("Cream", "").replace("Cologne", "").strip().lower()
 
@@ -243,7 +270,9 @@ def extract_bottle_notes(bottle_name: str, dir_df: pd.DataFrame, tax_df: pd.Data
                         if rec:
                             matched_records[rec["Note_ID"]] = rec
 
-    return list(matched_records.values())
+    result_list = list(matched_records.values())
+    _BOTTLE_NOTES_CACHE[b_key] = result_list
+    return result_list
 
 
 def estimate_projection(notes_a: list, notes_b: list) -> str:
